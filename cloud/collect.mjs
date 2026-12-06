@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { readToken } from "./ml-oauth.mjs";
 import { collectAwin } from "./awin.mjs";
 import { scoreOffer } from "./score.mjs";
 const env = process.env;
@@ -32,7 +33,8 @@ async function shopee() {
   return data;
 }
 async function mlTrends(){
-  const token=required("ML_ACCESS_TOKEN");
+  const token=env.ML_CLIENT_ID && env.ML_CLIENT_SECRET ? await readToken({sb,clientId:env.ML_CLIENT_ID,clientSecret:env.ML_CLIENT_SECRET}) : env.ML_ACCESS_TOKEN;
+  if(!token){console.log("Mercado Livre: autorização ainda pendente.");return null;}
   const r=await request("https://api.mercadolibre.com/trends/MLB",{headers:{Authorization:"Bearer "+token}});
   if(!Array.isArray(r)) throw new Error("Resposta inesperada de tendências ML");
   const now=new Date().toISOString();
@@ -53,12 +55,14 @@ async function run(){
       console.log("Shopee: "+scored.length+" produtos coletados.");
     }catch(e){failures++;console.error("Shopee: "+e.message);}
   }
-  if(env.ML_ACCESS_TOKEN){
+  if(env.ML_ACCESS_TOKEN || (env.ML_CLIENT_ID && env.ML_CLIENT_SECRET)){
     sources++;
     try{
       const rows=await mlTrends();
-      await upsert("symba_trends",[...new Map(rows.map(o=>[o.keyword,o])).values()],"source,keyword");
-      console.log("Mercado Livre: "+rows.length+" tendências coletadas.");
+      if(rows){
+        await upsert("symba_trends",[...new Map(rows.map(o=>[o.keyword,o])).values()],"source,keyword");
+        console.log("Mercado Livre: "+rows.length+" tendências coletadas.");
+      }
     }catch(e){failures++;console.error("Mercado Livre: "+e.message);}
   }
   if(env.AWIN_PUBLISHER_ID && env.AWIN_API_TOKEN){

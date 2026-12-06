@@ -12,3 +12,6 @@ O fork preserva o Pega Oferta original e sua licença MIT. Este módulo independ
 - Score e cobertura dos indicadores são separados. Não usar apenas a nota como prova de tendência.
 - Pendentes: histórico durável de observações, seleção de ofertas de alta confiança, autenticação/admin web Netlify, vitrine, fila por canal, renovação OAuth, Buffer, controle de duplicidade de publicação e geração de artes. Nenhuma publicação é habilitada.
 - O aplicativo original continua disponível para uso local; este módulo ainda não substitui seu banco SQLite nem suas telas.
+
+## Mercado Livre OAuth
+Execute supabase/symba-ml-oauth.sql. Cadastre um Redirect URI HTTPS no DevCenter que você controla, habilite PKCE, read e offline_access. Rode localmente `node cloud/ml-authorize.mjs` e informe credenciais apenas no terminal. O script verifica state e PKCE e grava tokens criptografados no Supabase. Não execute a autorização enquanto o coletor estiver rodando. O workflow renova ao expirar e grava imediatamente o novo refresh token. Se a renovação falhar ou o Client Secret mudar, autorize novamente. A consulta de tendências não gera links de afiliados nem publica produtos.
