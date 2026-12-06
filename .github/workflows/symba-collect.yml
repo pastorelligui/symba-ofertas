@@ -2,7 +2,7 @@ name: Symba - coletar ofertas (sem publicar)
 on:
   workflow_dispatch:
   schedule:
-    - cron: '17,47 * * * *'
+    - cron: '17,47 0-23 * * *'
 permissions:
   contents: read
 concurrency:
