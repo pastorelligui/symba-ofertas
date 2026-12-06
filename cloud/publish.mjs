@@ -75,8 +75,12 @@ async function run(){
  let errors=0;
  for(const channel of ['instagram','threads']){
  try{
- const reserved=await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,select:'external_id,source',source:'eq.shopee',limit:'1000'}));
- const seen=new Set(reserved.map(x=>x.external_id));
+ const seen=new Set();
+ for(let offset=0;;offset+=1000){
+ const records=await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,select:'external_id',source:'eq.shopee',order:'external_id.asc',limit:'1000',offset:String(offset)}));
+ for(const row of records)seen.add(row.external_id);
+ if(records.length<1000)break;
+ }
  const o=offers.find(x=>!seen.has(x.external_id));
  if(!o){console.log(channel+': sem oferta nova elegivel');continue}
  if(!await db('rpc/symba_reserve_publication','POST',{p_channel:channel,p_source:o.source,p_external_id:o.external_id})){console.log(channel+': limite, horario ou duplicidade');continue}
