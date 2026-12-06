@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Simular, publicar nas redes ou testar apenas um Story'
+        description: 'Simular, publicar nas redes ou testar Story/Facebook'
         required: true
         default: SIMULAR
         type: choice
@@ -13,6 +13,8 @@ on:
           - SIMULAR
           - PUBLICAR
           - STORY
+          - FACEBOOK_CHECK
+          - FACEBOOK
 permissions:
   contents: read
 concurrency:
@@ -43,7 +45,12 @@ jobs:
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID || vars.INSTAGRAM_USER_ID || '17841427934480357' }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID }}
+          FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN }}
+          SYMBA_FACEBOOK_ENABLED: ${{ vars.SYMBA_FACEBOOK_ENABLED }}
+          SYMBA_FACEBOOK_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'FACEBOOK' }}
+          SYMBA_FACEBOOK_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'FACEBOOK_CHECK' }}
           SYMBA_STORIES_ENABLED: ${{ vars.SYMBA_STORIES_ENABLED }}
           SYMBA_STORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'STORY' }}
-          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY')) }}
+          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY' || inputs.mode == 'FACEBOOK')) }}
         run: node cloud/publish.mjs
