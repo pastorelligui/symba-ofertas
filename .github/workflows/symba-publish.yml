@@ -5,13 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Simular ou publicar uma oferta real em cada rede'
+        description: 'Simular, publicar nas redes ou testar apenas um Story'
         required: true
         default: SIMULAR
         type: choice
         options:
           - SIMULAR
           - PUBLICAR
+          - STORY
 permissions:
   contents: read
 concurrency:
@@ -42,5 +43,7 @@ jobs:
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID || vars.INSTAGRAM_USER_ID || '17841427934480357' }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
-          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'PUBLICAR') }}
+          SYMBA_STORIES_ENABLED: ${{ vars.SYMBA_STORIES_ENABLED }}
+          SYMBA_STORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'STORY' }}
+          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY')) }}
         run: node cloud/publish.mjs
