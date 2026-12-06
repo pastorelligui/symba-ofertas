@@ -1,0 +1,41 @@
+name: Symba - testar Threads (sem publicar)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validar acesso ao Threads
+        env:
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
+          if not token:
+              raise SystemExit("Secret THREADS_ACCESS_TOKEN ausente.")
+          base = "https://graph.threads.net/v1.0/"
+          def get(path):
+              req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  try:
+                      err = json.load(exc).get("error", {})
+                  except Exception:
+                      err = {}
+                  raise SystemExit(f"Threads HTTP {exc.code}; codigo={err.get('code')}; subcodigo={err.get('error_subcode')}")
+          account = get("me?fields=id,username")
+          if account.get("username", "").lower() != "symbagifts" or not account.get("id"):
+              raise SystemExit("Conta retornada nao corresponde a @symbagifts.")
+          print("Threads: conta @symbagifts confirmada.")
+          limit = get("me/threads_publishing_limit?fields=quota_usage,config")
+          if not isinstance(limit.get("data"), list) or not limit["data"]:
+              raise SystemExit("Resposta inesperada da consulta de limite.")
+          print("Threads: consulta de limite de publicacao autorizada.")
+          print("Nenhuma publicacao foi enviada.")
+          PY
