@@ -14,7 +14,11 @@ export async function exchange(params,request=fetch){
  const r=await request(TOKEN_URL,{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded",Accept:"application/json"},body:new URLSearchParams(params),signal:AbortSignal.timeout(20000)});
  if(!r.ok)throw new Error("OAuth Mercado Livre: HTTP "+r.status+" (verifique autorização e credenciais).");
  const data=await r.json();
- if(!data.access_token||!data.refresh_token||!(Number(data.expires_in)>0))throw new Error("Resposta OAuth incompleta.");
+ const missing=[];
+ if(typeof data.access_token!=="string"||!data.access_token)missing.push("access_token");
+ if(typeof data.refresh_token!=="string"||!data.refresh_token)missing.push("refresh_token");
+ if(!(Number(data.expires_in)>0))missing.push("expires_in");
+ if(missing.length)throw new Error("Resposta OAuth incompleta. Campos ausentes ou invalidos: "+missing.join(", ")+". Confira os fluxos OAuth e a permissao de renovacao no aplicativo.");
  return {access_token:data.access_token,refresh_token:data.refresh_token,expires_at:Date.now()+Number(data.expires_in)*1000};
 }
 export async function readToken({sb,clientId,clientSecret,request=fetch}){
