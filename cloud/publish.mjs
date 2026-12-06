@@ -1,0 +1,93 @@
+import {spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+const env=process.env;
+const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
+const base=new URL(required('SUPABASE_URL'));
+if(base.protocol!=='https:'||!base.hostname.endsWith('.supabase.co')||base.username||base.password)throw Error('Supabase URL invalida');
+const key=required('SUPABASE_SERVICE_ROLE_KEY');
+const headers={apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key})};
+async function request(url,options={},label='API'){
+ let r;try{r=await fetch(url,{...options,redirect:'error',signal:AbortSignal.timeout(30000)})}catch{throw Error(label+' falha de conexao')}
+ if(!r.ok){let code='';try{const j=await r.json();if(Number.isInteger(j.error?.code))code=' codigo '+j.error.code}catch{}throw Error(label+' HTTP '+r.status+code)}
+ return r;
+}
+async function db(path,method='GET',body,extra={}){
+ const r=await request(new URL('/rest/v1/'+path,base),{method,headers:{...headers,'Content-Type':'application/json',...extra},body:body===undefined?undefined:JSON.stringify(body)},'Supabase');
+ return r.status===204?null:r.json();
+}
+function valid(o){
+ let u,a;try{u=new URL(o.image_url);a=new URL(o.affiliate_url)}catch{return false}
+ return o.source==='shopee'&&String(o.title||'').trim()&&u.protocol==='https:'&&!u.username&&!u.password&&/(^|\.)susercontent\.com$|(^|\.)shopee\.com\.br$|(^|\.)shopeemobile\.com$/i.test(u.hostname)&&a.protocol==='https:'&&a.hostname==='s.shopee.com.br'&&!a.username&&!a.password&&a.href.length<230&&Number(o.price)>0&&Number.isFinite(Number(o.price))&&Number(o.sales)>0&&o.score!=null&&Number.isFinite(Number(o.score))&&Date.parse(o.observed_at)>=Date.now()-86400000&&Date.parse(o.observed_at)<=Date.now()+60000;
+}
+const money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const price=o=>(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
+const title=o=>Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
+function caption(o,channel){
+ const tail='\n'+price(o)+'\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n'+o.affiliate_url+(channel==='instagram'?' (copie no navegador)':'');
+ return 'Achadinho Symba 🛍️\n'+Array.from(title(o)).slice(0,Math.max(0,475-Array.from(tail).length)).join('')+tail;
+}
+async function art(o){
+ const r=await request(o.image_url,{},'Imagem');
+ if(!r.headers.get('content-type')?.startsWith('image/'))throw Error('Imagem invalida');
+ const chunks=[];let size=0;for await(const c of r.body){size+=c.length;if(size>10000000){throw Error('Imagem grande demais')}chunks.push(c)}
+ const result=spawnSync('python3',['cloud/publish-art.py',JSON.stringify({title:title(o),price:price(o)})],{input:Buffer.concat(chunks),maxBuffer:3000000,timeout:20000});
+ if(result.status!==0||!result.stdout?.length)throw Error('Falha ao gerar arte');
+ const path='symba-publications/'+randomUUID()+'.jpg';
+ await request(new URL('/storage/v1/object/'+path,base),{method:'POST',headers:{...headers,'Content-Type':'image/jpeg','x-upsert':'false'},body:result.stdout},'Storage');
+ return new URL('/storage/v1/object/public/'+path,base).href;
+}
+function api(channel,token){
+ const host=channel==='instagram'?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
+ return async(path,params=null)=>{
+ const r=await request(host+path,{method:params?'POST':'GET',headers:{Authorization:'Bearer '+token,...(params?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:params?new URLSearchParams(params):undefined},channel);
+ return r.json();
+ };
+}
+async function publish(channel,o,mark){
+ const ig=channel==='instagram', token=required(ig?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN'), id=ig?required('INSTAGRAM_USER_ID'):'me';
+ if(ig&&!/^\d+$/.test(id))throw Error('ID Instagram invalido');
+ const call=api(channel,token);
+ const account=await call(id+'?fields=id,username');
+ if(account.username?.toLowerCase()!=='symbagifts'||(ig&&String(account.id)!==id))throw Error('Conta inesperada');
+ const image_url=await art(o);
+ const container=await call(id+(ig?'/media':'/threads'),ig?{image_url,caption:caption(o,channel)}:{image_url,text:caption(o,channel),media_type:'IMAGE'});
+ if(!/^\d+$/.test(String(container.id)))throw Error('Container sem ID');
+ let ready=false;
+ for(let i=0;i<18;i++){
+ const result=await call(container.id+'?fields='+ (ig?'status_code':'status'));
+ const status=ig?result.status_code:result.status;
+ if(status==='FINISHED'){ready=true;break}
+ if(['ERROR','EXPIRED','PUBLISHED'].includes(status))throw Error('Container '+status);
+ await new Promise(r=>setTimeout(r,5000));
+ }
+ if(!ready)throw Error('Container nao ficou pronto');
+ await mark('uncertain');
+ const post=await call(id+(ig?'/media_publish':'/threads_publish'),{creation_id:String(container.id)});
+ if(!/^\d+$/.test(String(post.id)))throw Error('Publicacao sem ID');
+ await mark('published',String(post.id));
+ console.log(channel+': publicado, ID '+post.id);
+}
+async function run(){
+ const q=new URLSearchParams({source:'eq.shopee',select:'*',observed_at:'gte.'+new Date(Date.now()-86400000).toISOString(),order:'score.desc.nullslast,sales.desc.nullslast',limit:'1000'});
+ const offers=(await db('symba_offers?'+q)).filter(valid);
+ console.log('Ofertas elegiveis: '+offers.length);
+ if(env.SYMBA_REAL_PUBLISH!=='true'){console.log('Simulacao: nenhuma publicacao enviada.');return}
+ let errors=0;
+ for(const channel of ['instagram','threads']){
+ try{
+ const reserved=await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,select:'external_id,source',source:'eq.shopee',limit:'1000'}));
+ const seen=new Set(reserved.map(x=>x.external_id));
+ const o=offers.find(x=>!seen.has(x.external_id));
+ if(!o){console.log(channel+': sem oferta nova elegivel');continue}
+ if(!await db('rpc/symba_reserve_publication','POST',{p_channel:channel,p_source:o.source,p_external_id:o.external_id})){console.log(channel+': limite, horario ou duplicidade');continue}
+ let uncertain=false;
+ const mark=async(status,remote_id=null)=>{
+ if(status==='uncertain')uncertain=true;
+ await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,source:'eq.'+o.source,external_id:'eq.'+o.external_id}),'PATCH',{status,remote_id},{Prefer:'return=minimal'});
+ };
+ try{await publish(channel,o,mark)}catch(e){if(!uncertain)await mark('failed');throw e}
+ }catch(e){errors++;console.error(channel+': '+e.message)}
+ }
+ if(errors)process.exitCode=1;
+}
+run().catch(e=>{console.error(e.message);process.exitCode=1});
