@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { collectAwin } from "./awin.mjs";
 import { scoreOffer } from "./score.mjs";
 const env = process.env;
 const required = name => { if (!env[name]) throw new Error("Configuração ausente: "+name); return env[name]; };
@@ -59,6 +60,14 @@ async function run(){
       await upsert("symba_trends",[...new Map(rows.map(o=>[o.keyword,o])).values()],"source,keyword");
       console.log("Mercado Livre: "+rows.length+" tendências coletadas.");
     }catch(e){failures++;console.error("Mercado Livre: "+e.message);}
+  }
+  if(env.AWIN_PUBLISHER_ID && env.AWIN_API_TOKEN){
+    sources++;
+    try{
+      const promotions=await collectAwin({id:env.AWIN_PUBLISHER_ID,token:env.AWIN_API_TOKEN,request});
+      await upsert("symba_offers",promotions,"source,external_id");
+      console.log("Awin: "+promotions.length+" promoções coletadas (sem classificação de popularidade).");
+    }catch(e){failures++;console.error("Awin: "+e.message);}
   }
   if(!sources) throw new Error("Nenhuma integração configurada.");
   if(failures) process.exitCode=1;
