@@ -37,13 +37,32 @@ async function art(o,story=false){
  return new URL('/storage/v1/object/public/'+path,base).href;
 }
 function api(channel,token){
- const host=channel.startsWith('instagram')?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
+ const host=channel==='facebook'?'https://graph.facebook.com/v27.0/':channel.startsWith('instagram')?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
  return async(path,params=null)=>{
  const r=await request(host+path,{method:params?'POST':'GET',headers:{Authorization:'Bearer '+token,...(params?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:params?new URLSearchParams(params):undefined},channel);
  return r.json();
  };
 }
+async function facebookAccount(){
+ const id=required('FACEBOOK_PAGE_ID');
+ if(id!=='101473678061664')throw Error('ID da pagina Facebook inesperado');
+ const call=api('facebook',required('FACEBOOK_PAGE_ACCESS_TOKEN'));
+ const account=await call('me?fields=id,name');
+ if(String(account.id)!==id||account.name?.trim().toLowerCase()!=='symba gifts')throw Error('Token nao corresponde a pagina Symba Gifts');
+ return {call,id};
+}
 async function publish(channel,o,mark){
+ if(channel==='facebook'){
+ const {call,id}=await facebookAccount();
+ const url=await art(o);
+ await mark('uncertain');
+ const post=await call(id+'/photos',{url,caption:caption(o,channel),published:'true'});
+ const remote=String(post.post_id||post.id||'');
+ if(!/^\d+(?:_\d+)?$/.test(remote))throw Error('Facebook sem ID de publicacao');
+ await mark('published',remote);
+ console.log('facebook: publicado, ID '+remote);
+ return;
+ }
  const story=channel==='instagram_story', ig=channel.startsWith('instagram'), token=required(ig?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN'), id=ig?required('INSTAGRAM_USER_ID'):'me';
  if(ig&&!/^\d+$/.test(id))throw Error('ID Instagram invalido');
  const call=api(channel,token);
@@ -68,12 +87,13 @@ async function publish(channel,o,mark){
  console.log(channel+': publicado, ID '+post.id);
 }
 async function run(){
+ if(env.SYMBA_FACEBOOK_CHECK==='true'){await facebookAccount();console.log('Facebook: pagina Symba Gifts confirmada. Nenhuma publicacao enviada.');return}
  const q=new URLSearchParams({source:'eq.shopee',select:'*',observed_at:'gte.'+new Date(Date.now()-86400000).toISOString(),order:'score.desc.nullslast,sales.desc.nullslast',limit:'1000'});
  const offers=(await db('symba_offers?'+q)).filter(valid);
  console.log('Ofertas elegiveis: '+offers.length);
  if(env.SYMBA_REAL_PUBLISH!=='true'){console.log('Simulacao: nenhuma publicacao enviada.');return}
  let errors=0;
- const channels=env.SYMBA_STORY_ONLY==='true'?['instagram_story']:['threads','instagram',...(env.SYMBA_STORIES_ENABLED==='true'?['instagram_story']:[])];
+ const channels=env.SYMBA_FACEBOOK_ONLY==='true'?['facebook']:env.SYMBA_STORY_ONLY==='true'?['instagram_story']:['threads','instagram',...(env.SYMBA_STORIES_ENABLED==='true'?['instagram_story']:[]),...(env.SYMBA_FACEBOOK_ENABLED==='true'?['facebook']:[])];
  for(const channel of channels){
  try{
  const seen=new Set();
