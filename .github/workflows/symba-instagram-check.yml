@@ -1,0 +1,43 @@
+name: Symba - testar Instagram (sem publicar)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Validar acesso ao Instagram
+        env:
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: '17841427934480357'
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request, urllib.error
+          token = os.environ.get("INSTAGRAM_ACCESS_TOKEN")
+          if not token:
+              raise SystemExit("Secret INSTAGRAM_ACCESS_TOKEN ausente.")
+          uid = os.environ["INSTAGRAM_USER_ID"]
+          base = "https://graph.facebook.com/v26.0/"
+          def get(path):
+              req = urllib.request.Request(base + path, headers={"Authorization": "Bearer " + token})
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  try:
+                      err = json.load(exc).get("error", {})
+                  except Exception:
+                      err = {}
+                  raise SystemExit(f"Meta HTTP {exc.code}; codigo={err.get('code')}; subcodigo={err.get('error_subcode')}")
+          account = get(uid + "?fields=id,username")
+          if account.get("username", "").lower() != "symbagifts" or str(account.get("id")) != uid:
+              raise SystemExit("Conta retornada nao corresponde a @symbagifts.")
+          print("Instagram: conta @symbagifts confirmada.")
+          limit = get(uid + "/content_publishing_limit?fields=quota_usage,config")
+          if "data" not in limit:
+              raise SystemExit("Resposta inesperada da consulta de limite.")
+          print("Instagram: consulta de limite de publicacao autorizada.")
+          print("Nenhuma publicacao foi enviada.")
+          PY
