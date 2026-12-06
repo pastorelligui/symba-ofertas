@@ -12,6 +12,7 @@ on:
         options:
           - SIMULAR
           - PUBLICAR
+          - AUTOMATICO
           - STORY
           - FACEBOOK_CHECK
           - FACEBOOK
@@ -22,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.event_name == 'workflow_dispatch' || vars.SYMBA_PUBLISH_ENABLED == 'true'
+    if: ${{ (github.event_name == 'schedule' && vars.SYMBA_EXTERNAL_CRON != 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode != 'AUTOMATICO' || (vars.SYMBA_EXTERNAL_CRON == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -52,5 +53,5 @@ jobs:
           SYMBA_FACEBOOK_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'FACEBOOK_CHECK' }}
           SYMBA_STORIES_ENABLED: ${{ vars.SYMBA_STORIES_ENABLED }}
           SYMBA_STORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'STORY' }}
-          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY' || inputs.mode == 'FACEBOOK')) }}
+          SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY' || inputs.mode == 'FACEBOOK' || (inputs.mode == 'AUTOMATICO' && vars.SYMBA_EXTERNAL_CRON == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true'))) }}
         run: node cloud/publish.mjs
