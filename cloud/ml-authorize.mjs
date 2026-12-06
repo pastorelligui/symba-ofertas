@@ -4,16 +4,22 @@ import {Writable} from "node:stream";
 import {makeAuth,readCallback,exchange,saveToken} from "./ml-oauth.mjs";
 let muted=false;
 const output=new Writable({write(chunk,enc,cb){if(!muted)process.stdout.write(chunk);cb();}});
+output.isTTY=process.stdout.isTTY;
+output.columns=process.stdout.columns || 80;
 const rl=readline.createInterface({input:process.stdin,output,terminal:true});
 async function ask(label,secret=false){
- process.stdout.write(label+": ");muted=secret;
- try{return (await rl.question("")).trim();}finally{muted=false;if(secret)process.stdout.write("\n");}
+ if(!secret)return (await rl.question(label+": ")).trim();
+ // Linha própria para evitar que o readline apague o rótulo no console Windows.
+ process.stdout.write(label+" (entrada oculta; cole ou digite e pressione Enter):\n");
+ muted=true;
+ try{const value=(await rl.question("")).trim();if(!value)throw new Error(label+" não informado.");return value;}finally{muted=false;process.stdout.write("\n");}
 }
 try{
  const clientId=await ask("ML_CLIENT_ID");
  const clientSecret=await ask("ML_CLIENT_SECRET",true);
  const redirect=await ask("Redirect URI cadastrado (HTTPS)");
- const supabase= new URL(await ask("SUPABASE_URL"));
+ const rawUrl=await ask("SUPABASE_URL (https://seu-projeto.supabase.co)");
+ let supabase;try{supabase=new URL(rawUrl);}catch{throw new Error("SUPABASE_URL inválida. Informe a URL completa do projeto, começando com https://.");}
  if(supabase.protocol!=="https:"||!supabase.hostname.endsWith(".supabase.co")||supabase.pathname!=="/")throw new Error("Informe a URL HTTPS do projeto Supabase sem caminho.");
  const sbKey=await ask("SUPABASE_SERVICE_ROLE_KEY",true);
  if(!clientId||!clientSecret||!sbKey)throw new Error("Credenciais obrigatórias.");
