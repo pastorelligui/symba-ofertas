@@ -26,31 +26,31 @@ function caption(o,channel){
  const tail='\n'+price(o)+'\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n'+o.affiliate_url+(channel==='instagram'?' (copie no navegador)':'');
  return 'Achadinho Symba 🛍️\n'+Array.from(title(o)).slice(0,Math.max(0,475-Array.from(tail).length)).join('')+tail;
 }
-async function art(o){
+async function art(o,story=false){
  const r=await request(o.image_url,{},'Imagem');
  if(!r.headers.get('content-type')?.startsWith('image/'))throw Error('Imagem invalida');
  const chunks=[];let size=0;for await(const c of r.body){size+=c.length;if(size>10000000){throw Error('Imagem grande demais')}chunks.push(c)}
- const result=spawnSync('python3',['cloud/publish-art.py',JSON.stringify({title:title(o),price:price(o)})],{input:Buffer.concat(chunks),maxBuffer:3000000,timeout:20000});
+ const result=spawnSync('python3',['cloud/publish-art.py',JSON.stringify({title:title(o),price:price(o),story})],{input:Buffer.concat(chunks),maxBuffer:3000000,timeout:20000});
  if(result.status!==0||!result.stdout?.length)throw Error('Falha ao gerar arte');
  const path='symba-publications/'+randomUUID()+'.jpg';
  await request(new URL('/storage/v1/object/'+path,base),{method:'POST',headers:{...headers,'Content-Type':'image/jpeg','x-upsert':'false'},body:result.stdout},'Storage');
  return new URL('/storage/v1/object/public/'+path,base).href;
 }
 function api(channel,token){
- const host=channel==='instagram'?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
+ const host=channel.startsWith('instagram')?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
  return async(path,params=null)=>{
  const r=await request(host+path,{method:params?'POST':'GET',headers:{Authorization:'Bearer '+token,...(params?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:params?new URLSearchParams(params):undefined},channel);
  return r.json();
  };
 }
 async function publish(channel,o,mark){
- const ig=channel==='instagram', token=required(ig?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN'), id=ig?required('INSTAGRAM_USER_ID'):'me';
+ const story=channel==='instagram_story', ig=channel.startsWith('instagram'), token=required(ig?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN'), id=ig?required('INSTAGRAM_USER_ID'):'me';
  if(ig&&!/^\d+$/.test(id))throw Error('ID Instagram invalido');
  const call=api(channel,token);
  const account=await call(id+'?fields=id,username');
  if(account.username?.toLowerCase()!=='symbagifts'||(ig&&String(account.id)!==id))throw Error('Conta inesperada');
- const image_url=await art(o);
- const container=await call(id+(ig?'/media':'/threads'),ig?{image_url,caption:caption(o,channel)}:{image_url,text:caption(o,channel),media_type:'IMAGE'});
+ const image_url=await art(o,story);
+ const container=await call(id+(ig?'/media':'/threads'),ig?(story?{image_url,media_type:'STORIES'}:{image_url,caption:caption(o,channel)}):{image_url,text:caption(o,channel),media_type:'IMAGE'});
  if(!/^\d+$/.test(String(container.id)))throw Error('Container sem ID');
  let ready=false;
  for(let i=0;i<18;i++){
@@ -73,7 +73,8 @@ async function run(){
  console.log('Ofertas elegiveis: '+offers.length);
  if(env.SYMBA_REAL_PUBLISH!=='true'){console.log('Simulacao: nenhuma publicacao enviada.');return}
  let errors=0;
- for(const channel of ['instagram','threads']){
+ const channels=env.SYMBA_STORY_ONLY==='true'?['instagram_story']:['threads','instagram',...(env.SYMBA_STORIES_ENABLED==='true'?['instagram_story']:[])];
+ for(const channel of channels){
  try{
  const seen=new Set();
  for(let offset=0;;offset+=1000){
@@ -81,7 +82,13 @@ async function run(){
  for(const row of records)seen.add(row.external_id);
  if(records.length<1000)break;
  }
- const o=offers.find(x=>!seen.has(x.external_id));
+ let candidates=offers;
+ if(channel==='instagram_story'){
+ const recent=await db('symba_publications?'+new URLSearchParams({channel:'eq.threads',source:'eq.shopee',status:'eq.published',created_at:'gte.'+new Date(Date.now()-86400000).toISOString(),select:'external_id',order:'created_at.desc',limit:'24'}));
+ const byId=new Map(offers.map(o=>[o.external_id,o]));
+ candidates=recent.map(r=>byId.get(r.external_id)).filter(Boolean);
+ }
+ const o=candidates.find(x=>!seen.has(x.external_id));
  if(!o){console.log(channel+': sem oferta nova elegivel');continue}
  if(!await db('rpc/symba_reserve_publication','POST',{p_channel:channel,p_source:o.source,p_external_id:o.external_id})){console.log(channel+': limite, horario ou duplicidade');continue}
  let uncertain=false;
