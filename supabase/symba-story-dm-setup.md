@@ -1,0 +1,13 @@
+# Symba — respostas solicitadas aos Stories
+
+Estado inicial: desligado. Não publicar a chamada à ação até validar o funcionamento real.
+
+1. Execute `supabase/symba-story-dm.sql` no SQL Editor do projeto Symba.
+2. Crie a Edge Function `symba-story-dm` usando `supabase/functions/symba-story-dm/index.ts`. Configure a verificação JWT apenas dessa função como desligada (webhook externo). O código exige assinatura HMAC SHA-256 do app Meta para POST.
+3. Configure secrets da Edge Function: SYMBA_META_APP_SECRET (do aplicativo que receberá o webhook), SYMBA_META_VERIFY_TOKEN (valor aleatório forte, escolhido por você), SYMBA_IG_MESSAGING_PAGE_TOKEN (token da página vinculada à conta Instagram, com permissões de mensagens), SYMBA_STORY_DM_MODE=OFF. Nunca coloque valores no GitHub público ou em mensagens de chat. SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY são fornecidos pelo ambiente da função.
+4. No aplicativo Meta, configure webhook Instagram / messages, URL da Edge Function e o mesmo verify token. Confirme a inscrição da conta/página, permissões instagram_manage_messages, instagram_basic, pages_manage_metadata e demais exigências do fluxo Facebook Login; acesso avançado/revisão do app pode ser necessário para seguidores externos. Confirme também que o acesso do aplicativo às mensagens está habilitado na conta profissional.
+5. Teste primeiro com um perfil autorizado e seu ID de remetente no escopo do Instagram (SYMBA_STORY_DM_TEST_SENDER). Defina SYMBA_STORY_DM_MODE=TEST. Responda a um Story publicado pela automação com QUERO. Verifique o envio, o produto correto e o bloqueio de repetição. Teste real ainda não realizado. Não usar IDs pessoais de login do Facebook como ID do remetente.
+6. Só depois de validar permissões, conta, entrega e duplicidade, defina SYMBA_STORY_DM_MODE=LIVE e a variável GitHub SYMBA_STORY_DM_CTA=true. Para pausar, primeiro desligue a CTA e depois defina o modo OFF.
+7. O log guarda apenas um identificador HMAC por remetente/Story, ID do Story, estado e data; não armazena texto, nome ou ID bruto do remetente. Não reenvia automaticamente em caso de resultado incerto para evitar duplicações. Limpeza periódica recomendada: delete from public.symba_story_dm_log where created_at < now() - interval '30 days'; (somente após conferir a política de retenção).
+
+A automação só responde a QUERO ou LINK enviados em resposta direta a Stories conhecidos e recentes, com link de afiliado válido. Não envia mensagens em massa ou fora da janela de resposta. Não altera os fluxos Facebook, Threads, Reels ou coleta de ofertas. Comentários de Feed/Reels são uma etapa separada.
