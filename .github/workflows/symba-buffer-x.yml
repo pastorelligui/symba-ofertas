@@ -1,0 +1,36 @@
+name: Symba - Buffer X (teste)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: CHECK somente leitura; DRAFT cria rascunho sem publicar
+        type: choice
+        default: CHECK
+        options:
+          - CHECK
+          - DRAFT
+permissions:
+  contents: read
+concurrency:
+  group: symba-buffer-x
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Testar Buffer X
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_X_CHANNEL_ID: ${{ vars.BUFFER_X_CHANNEL_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_BUFFER_MODE: ${{ inputs.mode }}
+        run: node cloud/buffer-x.mjs
