@@ -35,8 +35,8 @@ def render(image,meta,output):
             d.rounded_rectangle((85,435,995,1215),radius=48,fill="white")
             im.paste(product,((W-product.width)//2,435+(780-product.height)//2))
             if i==2:
-                center(d,1300,"LINK NO THREADS",55,YELLOW)
-                center(d,1390,"@symbagifts",60,"white")
+                center(d,1300,"CONFIRA NA VITRINE",55,YELLOW)
+                center(d,1390,"symbaofertas.netlify.app",48,"white")
                 center(d,1490,"Siga para mais achadinhos",35,"white")
             else:
                 for j,line in enumerate(wrap(d,meta["title"],42,850)):
