@@ -37,7 +37,7 @@ Deno.serve(async(req)=>{
   const payload=JSON.parse(new TextDecoder().decode(bytes));
   if(payload.object!=="instagram"||!Array.isArray(payload.entry))return reply(200,"Ignored");
   const mode=env("SYMBA_STORY_DM_MODE");if(mode!=="TEST"&&mode!=="LIVE")return reply(200,"Disabled");
-  const testSender=env("SYMBA_STORY_DM_TEST_SENDER"),token=env("SYMBA_IG_MESSAGING_PAGE_TOKEN");
+  const testSender=env("SYMBA_STORY_DM_TEST_SENDER"),token=env("SYMBA_IG_MESSAGING_TOKEN");
   if(!token||(mode==="TEST"&&!numeric(testSender)))return reply(503,"Not configured");
   let processed=0;
   for(const entry of payload.entry){
@@ -59,7 +59,7 @@ Deno.serve(async(req)=>{
     const text="Olá! 🤗 Esta é uma resposta automática da Symba. Você pediu esta oferta:\n"+String(offers[0].title).slice(0,180)+"\n"+link+"\nPublicidade: posso receber comissão. Preço e disponibilidade podem mudar.";
     let sent=false;
     try{
-     const r=await fetch("https://graph.facebook.com/v26.0/"+PAGE_ID+"/messages",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({recipient:{id:sender},messaging_type:"RESPONSE",message:{text}}),redirect:"error",signal:AbortSignal.timeout(8000)});
+     const r=await fetch("https://graph.facebook.com/v27.0/"+IG_ID+"/messages",{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({recipient:{id:sender},message:{text}}),redirect:"error",signal:AbortSignal.timeout(8000)});
      const j=await r.json();sent=r.ok&&typeof j.message_id==="string";
      console.log("Story DM: "+(sent?"sent":"uncertain")+" HTTP "+r.status);
     }catch{console.log("Story DM: uncertain")}
