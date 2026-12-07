@@ -40,8 +40,8 @@ def render_story(im, title, price):
     for i,line in enumerate(lines): center(1190+i*54,line,45)
     center(1415,price,76)
     d.rounded_rectangle((75,1490,1005,1635),radius=35,fill="#191919")
-    center(1532,"LINK DA OFERTA NO THREADS",38,"white")
-    center(1590,"@symbagifts",41,"white")
+    center(1532,"CONFIRA NA VITRINE",38,"white")
+    center(1590,"symbaofertas.netlify.app",41,"white")
     center(1690,"Publicidade • Preço sujeito a alteração",29)
     out=io.BytesIO();canvas.save(out,format="JPEG",quality=88);return out.getvalue()
 
