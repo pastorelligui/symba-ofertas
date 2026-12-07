@@ -23,7 +23,7 @@ const money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'
 const price=o=>(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
 const title=o=>Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
 function caption(o,channel){
- const tail='\n'+price(o)+'\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n'+o.affiliate_url+(channel==='instagram'?' (copie no navegador)':'');
+ const tail='\n'+price(o)+'\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n'+(channel==='instagram'?'Confira a oferta na vitrine: symbaofertas.netlify.app (busque pelo nome do produto)':o.affiliate_url);
  return 'Achadinho Symba 🛍️\n'+Array.from(title(o)).slice(0,Math.max(0,475-Array.from(tail).length)).join('')+tail;
 }
 async function art(o,story=false){
