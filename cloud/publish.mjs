@@ -93,7 +93,11 @@ async function run(){
  console.log('Ofertas elegiveis: '+offers.length);
  if(env.SYMBA_REAL_PUBLISH!=='true'){console.log('Simulacao: nenhuma publicacao enviada.');return}
  let errors=0;
- const channels=env.SYMBA_FACEBOOK_ONLY==='true'?['facebook']:env.SYMBA_STORY_ONLY==='true'?['instagram_story']:['threads','instagram',...(env.SYMBA_STORIES_ENABLED==='true'?['instagram_story']:[]),...(env.SYMBA_FACEBOOK_ENABLED==='true'?['facebook']:[])];
+ // Pausa temporaria solicitada: token Facebook precisa ser renovado.
+ const facebookPaused=true;
+ if(facebookPaused&&env.SYMBA_FACEBOOK_ONLY==='true'){console.log('Facebook: publicacoes temporariamente pausadas.');return}
+ const channels=env.SYMBA_FACEBOOK_ONLY==='true'?['facebook']:env.SYMBA_STORY_ONLY==='true'?['instagram_story']:['threads','instagram',...(env.SYMBA_STORIES_ENABLED==='true'?['instagram_story']:[]),...(!facebookPaused&&env.SYMBA_FACEBOOK_ENABLED==='true'?['facebook']:[])];
+ if(facebookPaused)console.log('Facebook: publicacoes temporariamente pausadas.');
  for(const channel of channels){
  try{
  const seen=new Set();
