@@ -38,7 +38,7 @@ async function run(){
  if(!o){if(!real)throw Error('Nenhuma oferta recente com link publicado no Threads e sem Reel anterior.');console.log('Sem oferta nova elegivel');return}
  const title=Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
- const caption='Achadinho Symba 🛍️\n'+title+'\n'+price+'\nVeja o link desta oferta no Threads @symbagifts.\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n#achadinhos #ofertas #shopee';
+ const caption='Achadinho Symba 🛍️\n'+title+'\n'+price+'\nConfira esta oferta na vitrine: symbaofertas.netlify.app. Busque pelo nome do produto.\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n#achadinhos #ofertas #shopee';
  await fs.mkdir('reel-preview',{recursive:true});
  const img=await req(o.image_url,{},'Imagem');
  if(!img.headers.get('content-type')?.startsWith('image/'))throw Error('Imagem invalida');
