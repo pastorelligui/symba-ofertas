@@ -20,7 +20,7 @@ async function db(path:string,method="GET",body?:unknown,prefer?:string){
 function safeLink(raw:string){try{const u=new URL(raw);return u.protocol==="https:"&&u.hostname==="s.shopee.com.br"&&!u.username&&!u.password&&!u.port?u.href:null}catch{return null}}
 Deno.serve(async(req)=>{
  const appSecret=env("SYMBA_META_APP_SECRET"),verify=env("SYMBA_META_VERIFY_TOKEN");
- if(!appSecret||!verify)return reply(503,"Not configured");
+ if(!appSecret||!verify){console.error("Story DM: config missing "+(!appSecret?"SYMBA_META_APP_SECRET ":"")+(!verify?"SYMBA_META_VERIFY_TOKEN":""));return reply(503,"Not configured");}
  if(req.method==="GET"){
   const q=new URL(req.url).searchParams;
   return q.get("hub.mode")==="subscribe"&&equal(q.get("hub.verify_token")||"",verify)?reply(200,q.get("hub.challenge")||""):reply(403,"Forbidden");
@@ -28,6 +28,7 @@ Deno.serve(async(req)=>{
  if(req.method!=="POST")return reply(405,"Method not allowed");
  const signature=req.headers.get("x-hub-signature-256")||"";
  if(!/^sha256=[a-f0-9]{64}$/.test(signature))return reply(403,"Forbidden");
+ let stage="decode";
  try{
   const reader=req.body?.getReader();if(!reader)return reply(400,"Invalid body");
   const chunks:Uint8Array[]=[];let total=0;
@@ -38,7 +39,7 @@ Deno.serve(async(req)=>{
   if(payload.object!=="instagram"||!Array.isArray(payload.entry))return reply(200,"Ignored");
   const mode=env("SYMBA_STORY_DM_MODE");if(mode!=="TEST"&&mode!=="LIVE")return reply(200,"Disabled");
   const testSender=env("SYMBA_STORY_DM_TEST_SENDER"),token=env("SYMBA_IG_MESSAGING_TOKEN");
-  if(!token||(mode==="TEST"&&!numeric(testSender)))return reply(503,"Not configured");
+  if(!token||(mode==="TEST"&&!numeric(testSender))){console.error("Story DM: config invalid "+(!token?"SYMBA_IG_MESSAGING_TOKEN ":"")+(mode==="TEST"&&!numeric(testSender)?"SYMBA_STORY_DM_TEST_SENDER":""));return reply(503,"Not configured");}
   let processed=0;
   for(const entry of payload.entry){
    if(String(entry.id)!==IG_ID)continue;
@@ -48,12 +49,15 @@ Deno.serve(async(req)=>{
     if(!numeric(sender)||!numeric(story)||sender===IG_ID||sender===PAGE_ID||String(e?.recipient?.id)!==IG_ID||m?.is_echo||m?.is_self||!m?.mid||typeof m.text!=="string"||!["QUERO","LINK"].includes(m.text.trim().toUpperCase())||!Number.isFinite(ts)||ts<Date.now()-23*3600000||ts>Date.now()+300000)continue;
     if(mode==="TEST"&&sender!==testSender)continue;
     if(++processed>20) return reply(503,"Batch limit");
+    stage="publication lookup";
     const publications=await db("symba_publications?"+new URLSearchParams({channel:"eq.instagram_story",status:"eq.published",source:"eq.shopee",remote_id:"eq."+story,select:"external_id,created_at",limit:"2"}));
     if(publications.length!==1||Date.parse(publications[0].created_at)<Date.now()-48*3600000)continue;
+    stage="offer lookup";
     const offers=await db("symba_offers?"+new URLSearchParams({source:"eq.shopee",external_id:"eq."+publications[0].external_id,select:"title,affiliate_url",limit:"2"}));
     if(offers.length!==1)continue;
     const link=safeLink(offers[0].affiliate_url);if(!link)continue;
     const requestKey=await hmac(appSecret,enc.encode("story-dm:"+sender+":"+story));
+    stage="dedup reservation";
     const reserved=await db("symba_story_dm_log?on_conflict=request_key","POST",{request_key:requestKey,story_id:story,status:"reserved"},"resolution=ignore-duplicates,return=representation");
     if(!reserved.length)continue;
     const text="Olá! 🤗 Esta é uma resposta automática da Symba. Você pediu esta oferta:\n"+String(offers[0].title).slice(0,180)+"\n"+link+"\nPublicidade: posso receber comissão. Preço e disponibilidade podem mudar.";
@@ -63,9 +67,10 @@ Deno.serve(async(req)=>{
      const j=await r.json();sent=r.ok&&typeof j.message_id==="string";
      console.log("Story DM: "+(sent?"sent":"uncertain")+" HTTP "+r.status);
     }catch{console.log("Story DM: uncertain")}
+    stage="status update";
     await db("symba_story_dm_log?request_key=eq."+requestKey,"PATCH",{status:sent?"sent":"uncertain"},"return=minimal");
    }
   }
   return reply(200,"OK");
- }catch{console.error("Story DM: processing failure");return reply(503,"Processing failure")}
+ }catch(e){const m=e instanceof Error?e.message:"";console.error("Story DM: processing failure at "+stage+(/^(DB HTTP [0-9]{3}|DB config)$/.test(m)?" / "+m:""));return reply(503,"Processing failure")}
 });
