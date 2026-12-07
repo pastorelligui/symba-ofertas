@@ -27,9 +27,9 @@ begin
  ), channels as (
    select channel,sum(clicks) clicks from clicks group by channel order by clicks desc,channel
  ), days as (
-   select d.day::date day,coalesce(sum(c.clicks),0) clicks
-   from generate_series(start_day::timestamp,today::timestamp,interval '1 day') d(day)
-   left join clicks c on c.day=d.day::date group by d.day order by d.day
+   select d.report_date::date AS "day",coalesce(sum(c.clicks),0) AS clicks
+   from generate_series(start_day::timestamp,today::timestamp,interval '1 day') d(report_date)
+   left join clicks c on c.day=d.report_date::date group by d.report_date order by d.report_date
  ), publications as (
    select channel,status,count(*) total from public.symba_publications
    where created_at >= (start_day::timestamp at time zone 'America/Sao_Paulo')
@@ -42,7 +42,7 @@ begin
    'clicked_products',(select count(distinct (source,external_id)) from clicks),
    'active_offers',(select count(*) from public.symba_vitrine),
    'channels',coalesce((select jsonb_agg(to_jsonb(channels) order by clicks desc,channel) from channels),'[]'::jsonb),
-   'days',coalesce((select jsonb_agg(to_jsonb(days) order by day) from days),'[]'::jsonb),
+   'days',coalesce((select jsonb_agg(to_jsonb(days) order by "day") from days),'[]'::jsonb),
    'products',coalesce((select jsonb_agg(to_jsonb(products) order by clicks desc,external_id) from products),'[]'::jsonb),
    'publications',coalesce((select jsonb_agg(to_jsonb(publications) order by channel,status) from publications),'[]'::jsonb)
  ) into result;
