@@ -1,0 +1,48 @@
+name: Symba - vendas Shopee
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        default: CHECK
+        options:
+          - CHECK
+          - SYNC
+          - AUTOMATICO
+      days:
+        type: choice
+        default: '7'
+        options:
+          - '7'
+          - '30'
+          - '90'
+permissions:
+  contents: read
+concurrency:
+  group: symba-shopee-sales
+  cancel-in-progress: false
+jobs:
+  sales:
+    if: ${{ inputs.mode != 'AUTOMATICO' || vars.SYMBA_SHOPEE_SALES_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Testar normalização
+        run: node --test cloud/shopee-sales.test.mjs
+      - name: Consultar conversões
+        env:
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_APP_SECRET: ${{ secrets.SHOPEE_APP_SECRET }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_SHOPEE_SALES_MODE: ${{ inputs.mode == 'CHECK' && 'CHECK' || 'SYNC' }}
+          SYMBA_SHOPEE_SALES_DAYS: ${{ inputs.mode == 'AUTOMATICO' && '90' || inputs.days }}
+        run: node cloud/shopee-sales.mjs
