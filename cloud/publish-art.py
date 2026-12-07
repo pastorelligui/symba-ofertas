@@ -1,4 +1,4 @@
-import io, sys, json, textwrap
+import io, sys, json, textwrap, os
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 Image.MAX_IMAGE_PIXELS = 25000000
 
@@ -40,8 +40,12 @@ def render_story(im, title, price):
     for i,line in enumerate(lines): center(1190+i*54,line,45)
     center(1415,price,76)
     d.rounded_rectangle((75,1490,1005,1635),radius=35,fill="#191919")
-    center(1532,"CONFIRA NA VITRINE",38,"white")
-    center(1590,"symbaofertas.netlify.app",41,"white")
+    if os.environ.get("SYMBA_STORY_DM_CTA") == "true":
+        center(1532,"RESPONDA QUERO",44,"white")
+        center(1590,"Receba o link por mensagem",34,"white")
+    else:
+        center(1532,"CONFIRA NA VITRINE",38,"white")
+        center(1590,"symbaofertas.netlify.app",41,"white")
     center(1690,"Publicidade • Preço sujeito a alteração",29)
     out=io.BytesIO();canvas.save(out,format="JPEG",quality=88);return out.getvalue()
 
