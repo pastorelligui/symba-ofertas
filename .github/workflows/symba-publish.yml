@@ -51,6 +51,7 @@ jobs:
           SYMBA_FACEBOOK_ENABLED: ${{ vars.SYMBA_FACEBOOK_ENABLED }}
           SYMBA_FACEBOOK_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'FACEBOOK' }}
           SYMBA_FACEBOOK_CHECK: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'FACEBOOK_CHECK' }}
+          SYMBA_STORY_DM_CTA: ${{ vars.SYMBA_STORY_DM_CTA }}
           SYMBA_STORIES_ENABLED: ${{ vars.SYMBA_STORIES_ENABLED }}
           SYMBA_STORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'STORY' }}
           SYMBA_REAL_PUBLISH: ${{ (github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY' || inputs.mode == 'FACEBOOK' || (inputs.mode == 'AUTOMATICO' && vars.SYMBA_EXTERNAL_CRON == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true'))) }}
