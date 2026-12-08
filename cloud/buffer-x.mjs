@@ -27,8 +27,8 @@ async function run(){
  const r=await fetch(base.origin+'/rest/v1/symba_offers?'+q,{headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key})},redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!r.ok)throw Error('Supabase HTTP '+r.status);
  const offers=await r.json();
- const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\\.)(susercontent\\.com|shopee\\.com\\.br|shopeemobile\\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
- if(!o)throw Error('Nenhuma oferta recente válida');
+ const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
+ if(!o)throw Error('Nenhuma oferta recente válida com imagem de domínio Shopee permitido; ofertas consultadas: '+offers.length);
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+Number(o.price).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
  const text='Achadinho Symba 🛍️\n'+Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,95).join('')+'\n'+price+'\n'+o.affiliate_url+'\nPublicidade: posso receber comissão. Preço sujeito a alteração.';
  const image=await fetch(o.image_url,{redirect:'error',signal:AbortSignal.timeout(20000)});
