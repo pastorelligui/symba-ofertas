@@ -1,5 +1,5 @@
 """Symba V2: motion poster with original, locally synthesized audio."""
-import hashlib, json, math, shutil, subprocess, sys, tempfile, wave
+import hashlib, json, math, subprocess, sys, tempfile, wave
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -68,57 +68,58 @@ def scene_frame(product,meta,i,t,variant):
     center(d,1118,"Preço e disponibilidade podem mudar",18,fg)
     return im
 
-def spoken_price(price):
-    import re
-    m=re.search(r"R\$\s*([\d.]+),(\d{2})",price)
-    if not m: return "Confira o preço na tela."
-    reais=int(m.group(1).replace(".","")); cents=int(m.group(2))
-    value=f"{reais} "+("real" if reais==1 else "reais")
-    if cents: value+=f" e {cents} "+("centavo" if cents==1 else "centavos")
-    return ("A partir de " if "partir" in price.lower() else "Por ")+value+"."
-
-def audio(meta,tmp,voice=True):
+def audio(meta,tmp):
+    """Original 8-bar instrumental, rendered locally without samples."""
+    import array, random
     target=Path(tmp)/"audio.wav"
-    phrases=["Olha esse achado da Simba!","Confira os detalhes do produto.",spoken_price(meta["price"]),"Veja na vitrine. Publicidade de afiliado."]
-    rate=24000; total=int(rate*SCENE*4); samples=[0.0]*total
-    for i,phrase in enumerate(phrases):
-        start=int((i*SCENE+.18)*rate)
-        if voice:
-            if not shutil.which("espeak-ng"): raise RuntimeError("espeak-ng ausente")
-            raw=Path(tmp)/f"voice{i}.wav"; converted=Path(tmp)/f"voice{i}-24.wav"
-            subprocess.run(["espeak-ng","-v","pt-br","-s","175","-w",str(raw),phrase],check=True)
-            subprocess.run(["ffmpeg","-v","error","-y","-i",str(raw),"-ar",str(rate),"-ac","1","-c:a","pcm_s16le",str(converted)],check=True)
-            import array
-            with wave.open(str(converted),"rb") as f:
-                data=array.array("h",f.readframes(f.getnframes()))
-            if sys.byteorder!="little": data.byteswap()
-            duration=(len(data)/rate)
-            if duration>SCENE-.35:
-                # Fit full speech to its scene without truncating.
-                fast=Path(tmp)/f"voice{i}-fit.wav"
-                factor=duration/(SCENE-.4)
-                subprocess.run(["ffmpeg","-v","error","-y","-i",str(converted),"-af",f"atempo={factor:.5f}","-ar",str(rate),"-ac","1",str(fast)],check=True)
-                with wave.open(str(fast),"rb") as f: data=array.array("h",f.readframes(f.getnframes()))
-                if sys.byteorder!="little": data.byteswap()
-            for j,v in enumerate(data[:int((SCENE-.2)*rate)]):
-                if start+j<total: samples[start+j]+=v*.65
-        # Short original transition chime, independent of voice.
-        for j in range(int(.12*rate)):
-            k=int(i*SCENE*rate)+j
-            samples[k]+=1900*math.sin(2*math.pi*(550+i*100)*j/rate)*(1-j/(.12*rate))**2
-    import array
-    pcm=array.array("h",(max(-32768,min(32767,int(v))) for v in samples))
+    rate=24000; duration=SCENE*4; total=round(rate*duration)
+    beat=duration/32
+    samples=[0.0]*total
+    rng=random.Random(20261208)
+    chords=[(48,60,64,67,71),(45,57,60,64,67),(41,57,60,65,69),(43,55,59,62,67)]
+    def hz(note): return 440*2**((note-69)/12)
+    def add(start,length,fn):
+        offset=round(start*rate)
+        for j in range(min(round(length*rate),total-offset)):
+            t=j/rate
+            samples[offset+j]+=fn(t)
+    def pluck(f,t):
+        env=min(t/.012,1)*math.exp(-5.5*t)
+        return env*(math.sin(2*math.pi*f*t)+.19*math.sin(4*math.pi*f*t)+.07*math.sin(6*math.pi*f*t))
+    for bar in range(8):
+        root,*notes=chords[bar%4]
+        start=bar*4*beat
+        for k in range(4):
+            pos=start+k*beat
+            # Warm bass and a soft, rounded kick.
+            add(pos,beat*.75,lambda t,f=hz(root): .16*min(t/.015,1)*math.exp(-4*t)*(math.sin(2*math.pi*f*t)+.15*math.sin(4*math.pi*f*t)))
+            add(pos,.22,lambda t:.25*math.exp(-20*t)*math.sin(2*math.pi*(48*t+1.8*(1-math.exp(-35*t)))))
+            if k in (1,3):
+                add(pos,.13,lambda t:.075*math.exp(-29*t)*(rng.uniform(-1,1)+.35*math.sin(2*math.pi*185*t)))
+            for off in (0,.5):
+                add(pos+off*beat,.055,lambda t:.035*math.exp(-75*t)*rng.uniform(-1,1))
+        for k,idx in enumerate((0,2,1,3,2,1,3,2)):
+            f=hz(notes[idx]+(12 if k in (3,6) else 0))
+            pos=start+(k+.18)*beat/2
+            add(pos,.65,lambda t,f=f:.085*pluck(f,t))
+        for note in notes:
+            add(start,beat*4,lambda t,f=hz(note):.022*min(t/.15,1)*min(max((beat*4-t)/.22,0),1)*math.sin(2*math.pi*f*t))
+    # Gentle master fade and soft limiting.
+    pcm=array.array("h")
+    for j,v in enumerate(samples):
+        t=j/rate; env=min(t/.12,1,max((duration-t)/.5,0))
+        pcm.append(int(32767*.72*math.tanh(v*1.5)*env))
     if sys.byteorder!="little": pcm.byteswap()
     with wave.open(str(target),"wb") as f:
         f.setnchannels(1);f.setsampwidth(2);f.setframerate(rate);f.writeframes(pcm.tobytes())
     return target
 
-def render(image,meta,output,voice=True):
+def render(image,meta,output):
     with Image.open(image) as raw:
         product=ImageOps.contain(ImageOps.exif_transpose(raw).convert("RGB"),(540,465))
     variant=hashlib.sha256(meta["title"].encode()).digest()[0]%2
     with tempfile.TemporaryDirectory() as tmp:
-        track=audio(meta,tmp,voice)
+        track=audio(meta,tmp)
         args=["ffmpeg","-hide_banner","-loglevel","error","-y","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}","-r",str(FPS),"-i","pipe:0","-i",str(track),"-vf","scale=1080:1920:flags=lanczos","-c:v","libx264","-threads","2","-preset","fast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-ar","48000","-ac","2","-movflags","+faststart","-shortest",str(output)]
         p=subprocess.Popen(args,stdin=subprocess.PIPE)
         try:
