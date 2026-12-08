@@ -10,6 +10,7 @@ on:
         options:
           - CHECK
           - DRAFT
+          - AUTOMATICO
 permissions:
   contents: read
 concurrency:
@@ -17,6 +18,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   tiktok:
+    if: ${{ inputs.mode != 'AUTOMATICO' || vars.SYMBA_TIKTOK_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -28,28 +30,32 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - name: Preparar renderizador
-        if: ${{ inputs.mode == 'DRAFT' }}
+        if: ${{ (inputs.mode == 'DRAFT' || inputs.mode == 'AUTOMATICO') }}
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           python3 -m venv /tmp/symba-reels
           /tmp/symba-reels/bin/pip install 'Pillow==12.1.1'
           echo "/tmp/symba-reels/bin" >> "$GITHUB_PATH"
       - name: Gerar vídeo sem publicar Instagram
-        if: ${{ inputs.mode == 'DRAFT' }}
+        if: ${{ (inputs.mode == 'DRAFT' || inputs.mode == 'AUTOMATICO') }}
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_TIKTOK_AUTO: ${{ inputs.mode == 'AUTOMATICO' }}
           SYMBA_REEL_REAL: 'false'
           SYMBA_REEL_RENDERER: 'v2'
         run: node cloud/reels.mjs
       - name: Testar Buffer TikTok
         env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_TIKTOK_ENABLED: ${{ vars.SYMBA_TIKTOK_ENABLED }}
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_TIKTOK_CHANNEL_ID: ${{ vars.BUFFER_TIKTOK_CHANNEL_ID }}
           SYMBA_TIKTOK_MODE: ${{ inputs.mode }}
         run: node cloud/buffer-tiktok.mjs
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && inputs.mode == 'DRAFT' }}
+        if: ${{ always() && (inputs.mode == 'DRAFT' || inputs.mode == 'AUTOMATICO') }}
         with:
           name: symba-tiktok
           path: reel-preview/
