@@ -41,7 +41,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID || vars.INSTAGRAM_USER_ID || '17841427934480357' }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
-          SYMBA_REEL_RENDERER: ${{ inputs.mode == 'SIMULAR_V2' && 'v2' || 'v1' }}
+          SYMBA_REEL_RENDERER: ${{ (inputs.mode == 'SIMULAR_V2' || ((inputs.mode == 'PUBLICAR' || inputs.mode == 'AUTOMATICO') && vars.SYMBA_REEL_V1 != 'true')) && 'v2' || 'v1' }}
           SYMBA_REEL_REAL: ${{ inputs.mode == 'PUBLICAR' || (inputs.mode == 'AUTOMATICO' && vars.SYMBA_REELS_ENABLED == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true') }}
         run: node cloud/reels.mjs
       - uses: actions/upload-artifact@v4
