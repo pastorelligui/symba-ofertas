@@ -3,12 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: CHECK somente leitura; DRAFT cria rascunho sem publicar
+        description: CHECK leitura; DRAFT rascunho; LIVE envia uma oferta real
         type: choice
         default: CHECK
         options:
           - CHECK
           - DRAFT
+          - LIVE
 permissions:
   contents: read
 concurrency:
@@ -32,5 +33,6 @@ jobs:
           BUFFER_X_CHANNEL_ID: ${{ vars.BUFFER_X_CHANNEL_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_X_ENABLED: ${{ vars.SYMBA_X_ENABLED }}
           SYMBA_BUFFER_MODE: ${{ inputs.mode }}
         run: node cloud/buffer-x.mjs
