@@ -7,8 +7,11 @@ async function graph(query){
  return j.data;
 }
 async function run(){
- const mode=env.SYMBA_BUFFER_MODE||'CHECK';if(!['CHECK','DRAFT','LIVE'].includes(mode))throw Error('Modo inválido');
- if(mode==='LIVE'&&env.SYMBA_X_ENABLED!=='true')throw Error('Publicação X pausada: SYMBA_X_ENABLED');
+ const mode=env.SYMBA_BUFFER_MODE||'CHECK';if(!['CHECK','DRAFT','LIVE','AUTOMATICO'].includes(mode))throw Error('Modo inválido');
+ const live=mode==='LIVE'||mode==='AUTOMATICO';
+ if(live&&env.SYMBA_X_ENABLED!=='true'){console.log('Publicação X pausada: SYMBA_X_ENABLED');return}
+ const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',hourCycle:'h23'}).format(new Date()));
+ if(mode==='AUTOMATICO'&&(hour<8||hour>22)){console.log('Fora do horário autorizado');return}
  const orgs=(await graph('{account{organizations{id name}}}')).account.organizations;
  const channels=[];
  for(const org of orgs){
@@ -28,10 +31,11 @@ async function run(){
  const r=await fetch(base.origin+'/rest/v1/symba_offers?'+q,{headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key})},redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!r.ok)throw Error('Supabase HTTP '+r.status);
  const offers=await r.json();
- const live=mode==='LIVE';
  const db=async(path,method='GET',body,prefer)=>{const response=await fetch(base.origin+'/rest/v1/'+path,{method,headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json',...(prefer?{Prefer:prefer}:{})},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error('Registro X: HTTP '+response.status);return response.status===204?null:response.json()};
+ if(live){const since=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();const slots=await db('symba_x_publications?'+new URLSearchParams({created_at:'gte.'+since,select:'external_id',limit:'1'}));if(slots.length){console.log('Já houve uma tentativa de publicação nesta hora.');return}}
  let seen=new Set();if(live){for(let offset=0;;offset+=1000){const rows=await db('symba_x_publications?'+new URLSearchParams({select:'external_id',order:'external_id.asc',limit:'1000',offset:String(offset)}));for(const row of rows)seen.add(row.external_id);if(rows.length<1000)break;}}
  const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return (!live||(o.external_id&&!seen.has(o.external_id)))&&img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
+ if(!o&&mode==='AUTOMATICO'){console.log('Sem oferta nova elegível; nenhum envio.');return}
  if(!o)throw Error('Nenhuma oferta recente válida com imagem de domínio Shopee permitido; ofertas consultadas: '+offers.length);
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+Number(o.price).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
  const text='Achadinho Symba 🛍️\n'+Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,95).join('')+'\n'+price+'\n'+o.affiliate_url+'\nPublicidade: posso receber comissão. Preço sujeito a alteração.';
