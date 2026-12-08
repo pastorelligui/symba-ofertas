@@ -4,6 +4,8 @@ import {randomUUID} from 'node:crypto';
 const env=process.env;
 const real=env.SYMBA_REEL_REAL==='true';
 const v2=env.SYMBA_REEL_RENDERER==='v2';
+const tiktok=env.SYMBA_TIKTOK_AUTO==='true';
+if(tiktok&&real)throw Error('TikTok: somente previa');
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
 const base=new URL(required('SUPABASE_URL'));
 if(base.protocol!=='https:'||!base.hostname.endsWith('.supabase.co')||base.username||base.password)throw Error('Supabase URL invalida');
@@ -26,17 +28,21 @@ function valid(o){
 const query=o=>new URLSearchParams(o);
 const money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 async function run(){
+ if(tiktok){const hour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'America/Sao_Paulo',hour:'2-digit',hourCycle:'h23'}).format(new Date()));if(![12,20].includes(hour)){console.log('Fora da janela TikTok');return}}
  const since=new Date(Date.now()-86400000).toISOString();
  const offers=(await db('symba_offers?'+query({source:'eq.shopee',select:'*',observed_at:'gte.'+since,order:'score.desc.nullslast,sales.desc.nullslast',limit:'1000'}))).filter(valid);
  const recent=await db('symba_publications?'+query({channel:'eq.threads',source:'eq.shopee',status:'eq.published',created_at:'gte.'+since,select:'external_id',limit:'100'}));
  const linked=new Set(recent.map(x=>x.external_id));
  const seen=new Set();
+ if(tiktok){for(let offset=0;;offset+=1000){const rows=await db('symba_tiktok_drafts?'+query({select:'external_id',order:'external_id.asc',limit:'1000',offset:String(offset)}));rows.forEach(x=>seen.add(String(x.external_id)));if(rows.length<1000)break;}}
+ else {
  for(let offset=0;;offset+=1000){
  const rows=await db('symba_publications?'+query({channel:'eq.instagram_reel',source:'eq.shopee',select:'external_id',order:'external_id.asc',limit:'1000',offset:String(offset)}));
  rows.forEach(x=>seen.add(x.external_id));if(rows.length<1000)break;
  }
- const o=offers.find(x=>linked.has(x.external_id)&&!seen.has(x.external_id))||(v2&&!real?offers.find(x=>linked.has(x.external_id))||offers[0]:undefined);
- if(!o){if(!real)throw Error('Nenhuma oferta recente com link publicado no Threads e sem Reel anterior.');console.log('Sem oferta nova elegivel');return}
+ }
+ const o=tiktok?offers.find(x=>x.external_id&&!seen.has(String(x.external_id))):offers.find(x=>linked.has(x.external_id)&&!seen.has(x.external_id))||(v2&&!real?offers.find(x=>linked.has(x.external_id))||offers[0]:undefined);
+ if(!o){if(tiktok){console.log('Sem oferta inédita TikTok');return}if(!real)throw Error('Nenhuma oferta recente com link publicado no Threads e sem Reel anterior.');console.log('Sem oferta nova elegivel');return}
  const title=Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
  const caption='Achadinho Symba 🛍️\n'+title+'\n'+price+'\nConfira esta oferta na vitrine: symbaofertas.netlify.app. Busque pelo nome do produto.\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n#achadinhos #ofertas #shopee';
@@ -52,6 +58,7 @@ async function run(){
  if(result.status!==0)throw Error('Falha ao renderizar Reel');
  }finally{await fs.unlink(input)}
  await fs.writeFile('reel-preview/legenda.txt',caption+'\n');
+ if(tiktok)await fs.writeFile('reel-preview/tiktok-offer.json',JSON.stringify({external_id:String(o.external_id),title,price}));
  if(!real){console.log('Previa gerada. Nenhuma publicacao enviada.');return}
  const id=required('INSTAGRAM_USER_ID'), token=required('INSTAGRAM_ACCESS_TOKEN');
  if(id!=='17841427934480357')throw Error('ID Instagram inesperado');
