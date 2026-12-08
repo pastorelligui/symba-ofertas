@@ -3,6 +3,8 @@ import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 const env=process.env;
 const real=env.SYMBA_REEL_REAL==='true';
+const v2=env.SYMBA_REEL_RENDERER==='v2';
+if(v2&&real)throw Error('V2 ainda restrito a previa');
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
 const base=new URL(required('SUPABASE_URL'));
 if(base.protocol!=='https:'||!base.hostname.endsWith('.supabase.co')||base.username||base.password)throw Error('Supabase URL invalida');
@@ -34,7 +36,7 @@ async function run(){
  const rows=await db('symba_publications?'+query({channel:'eq.instagram_reel',source:'eq.shopee',select:'external_id',order:'external_id.asc',limit:'1000',offset:String(offset)}));
  rows.forEach(x=>seen.add(x.external_id));if(rows.length<1000)break;
  }
- const o=offers.find(x=>linked.has(x.external_id)&&!seen.has(x.external_id));
+ const o=offers.find(x=>linked.has(x.external_id)&&!seen.has(x.external_id))||(v2&&!real?offers.find(x=>linked.has(x.external_id))||offers[0]:undefined);
  if(!o){if(!real)throw Error('Nenhuma oferta recente com link publicado no Threads e sem Reel anterior.');console.log('Sem oferta nova elegivel');return}
  const title=Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
@@ -47,7 +49,7 @@ async function run(){
  await fs.writeFile(input,Buffer.concat(chunks));
  const output='reel-preview/symba-reel.mp4';
  try{
- const result=spawnSync('python3',['cloud/reel-art.py',input,JSON.stringify({title,price}),output],{timeout:180000,stdio:'inherit'});
+ const result=spawnSync('python3',[v2?'cloud/reel-art-v2.py':'cloud/reel-art.py',input,JSON.stringify({title,price}),output],{timeout:180000,stdio:'inherit'});
  if(result.status!==0)throw Error('Falha ao renderizar Reel');
  }finally{await fs.unlink(input)}
  await fs.writeFile('reel-preview/legenda.txt',caption+'\n');
