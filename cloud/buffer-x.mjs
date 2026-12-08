@@ -7,7 +7,8 @@ async function graph(query){
  return j.data;
 }
 async function run(){
- const mode=env.SYMBA_BUFFER_MODE||'CHECK';if(!['CHECK','DRAFT'].includes(mode))throw Error('Modo inválido');
+ const mode=env.SYMBA_BUFFER_MODE||'CHECK';if(!['CHECK','DRAFT','LIVE'].includes(mode))throw Error('Modo inválido');
+ if(mode==='LIVE'&&env.SYMBA_X_ENABLED!=='true')throw Error('Publicação X pausada: SYMBA_X_ENABLED');
  const orgs=(await graph('{account{organizations{id name}}}')).account.organizations;
  const channels=[];
  for(const org of orgs){
@@ -23,11 +24,14 @@ async function run(){
  if(!channel)throw Error('Canal X não confirmado');
  const base=new URL(required('SUPABASE_URL'));if(base.origin!=='https://cqhbtygrwughqoxcrspj.supabase.co')throw Error('Projeto inesperado');
  const key=required('SUPABASE_SERVICE_ROLE_KEY');
- const q=new URLSearchParams({source:'eq.shopee',observed_at:'gte.'+new Date(Date.now()-86400000).toISOString(),select:'title,price,price_max,affiliate_url,image_url',order:'score.desc.nullslast',limit:'20'});
+ const q=new URLSearchParams({source:'eq.shopee',observed_at:'gte.'+new Date(Date.now()-86400000).toISOString(),select:'external_id,title,price,price_max,affiliate_url,image_url',order:'score.desc.nullslast',limit:'100'});
  const r=await fetch(base.origin+'/rest/v1/symba_offers?'+q,{headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key})},redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!r.ok)throw Error('Supabase HTTP '+r.status);
  const offers=await r.json();
- const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
+ const live=mode==='LIVE';
+ const db=async(path,method='GET',body,prefer)=>{const response=await fetch(base.origin+'/rest/v1/'+path,{method,headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json',...(prefer?{Prefer:prefer}:{})},body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(20000)});if(!response.ok)throw Error('Registro X: HTTP '+response.status);return response.status===204?null:response.json()};
+ let seen=new Set();if(live){for(let offset=0;;offset+=1000){const rows=await db('symba_x_publications?'+new URLSearchParams({select:'external_id',order:'external_id.asc',limit:'1000',offset:String(offset)}));for(const row of rows)seen.add(row.external_id);if(rows.length<1000)break;}}
+ const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return (!live||(o.external_id&&!seen.has(o.external_id)))&&img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
  if(!o)throw Error('Nenhuma oferta recente válida com imagem de domínio Shopee permitido; ofertas consultadas: '+offers.length);
  const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+Number(o.price).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
  const text='Achadinho Symba 🛍️\n'+Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,95).join('')+'\n'+price+'\n'+o.affiliate_url+'\nPublicidade: posso receber comissão. Preço sujeito a alteração.';
@@ -43,8 +47,9 @@ async function run(){
  if(!upload.ok)throw Error('Buffer upload HTTP '+upload.status+'; confira assets:write');
  const asset=await upload.json();if(asset.status!=='ready'||asset.type!=='image'||!asset.id)throw Error('Buffer não confirmou imagem pronta');
  console.log('Imagem recebida pelo Buffer.');
- const result=await graph('mutation{createPost(input:{text:'+JSON.stringify(text)+',channelId:'+JSON.stringify(id)+',schedulingType:automatic,mode:addToQueue,saveToDraft:true,assets:[{image:{id:'+JSON.stringify(asset.id)+'}}]}){... on PostActionSuccess{post{id assets{id mimeType}}} ... on MutationError{message}}}');
+ if(live){const reserved=await db('symba_x_publications?on_conflict=external_id','POST',{external_id:o.external_id,status:'uncertain'},'resolution=ignore-duplicates,return=representation');if(!reserved.length){console.log('Oferta já reservada; nenhum envio.');return}}
+ const result=await graph('mutation{createPost(input:{text:'+JSON.stringify(text)+',channelId:'+JSON.stringify(id)+',schedulingType:automatic,mode:'+(live?'shareNow':'addToQueue')+',saveToDraft:'+(!live)+',assets:[{image:{id:'+JSON.stringify(asset.id)+'}}]}){... on PostActionSuccess{post{id assets{id mimeType}}} ... on MutationError{message}}}');
  if(!result.createPost?.post?.id||!result.createPost.post.assets?.length)throw Error('Buffer não confirmou a criação do rascunho');
- console.log('Rascunho criado no Buffer: '+result.createPost.post.id+'. Nenhuma publicação enviada.');
+ if(live){await db('symba_x_publications?'+new URLSearchParams({external_id:'eq.'+o.external_id}),'PATCH',{status:'submitted',remote_id:result.createPost.post.id},'return=minimal');console.log('Envio imediato solicitado ao Buffer: '+result.createPost.post.id+'. Confirme o status Sent no Buffer.');}else console.log('Rascunho criado no Buffer: '+result.createPost.post.id+'. Nenhuma publicação enviada.');
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1});
