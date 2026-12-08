@@ -4,7 +4,6 @@ import {randomUUID} from 'node:crypto';
 const env=process.env;
 const real=env.SYMBA_REEL_REAL==='true';
 const v2=env.SYMBA_REEL_RENDERER==='v2';
-if(v2&&real)throw Error('V2 ainda restrito a previa');
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
 const base=new URL(required('SUPABASE_URL'));
 if(base.protocol!=='https:'||!base.hostname.endsWith('.supabase.co')||base.username||base.password)throw Error('Supabase URL invalida');
