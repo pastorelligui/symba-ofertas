@@ -1,0 +1,57 @@
+name: Symba - Buffer TikTok (teste)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: CHECK lista canais; DRAFT gera vídeo e salva rascunho
+        required: true
+        default: CHECK
+        type: choice
+        options:
+          - CHECK
+          - DRAFT
+permissions:
+  contents: read
+concurrency:
+  group: symba-buffer-tiktok
+  cancel-in-progress: false
+jobs:
+  tiktok:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Preparar renderizador
+        if: ${{ inputs.mode == 'DRAFT' }}
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          python3 -m venv /tmp/symba-reels
+          /tmp/symba-reels/bin/pip install 'Pillow==12.1.1'
+          echo "/tmp/symba-reels/bin" >> "$GITHUB_PATH"
+      - name: Gerar vídeo sem publicar Instagram
+        if: ${{ inputs.mode == 'DRAFT' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_REEL_REAL: 'false'
+          SYMBA_REEL_RENDERER: 'v2'
+        run: node cloud/reels.mjs
+      - name: Testar Buffer TikTok
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_TIKTOK_CHANNEL_ID: ${{ vars.BUFFER_TIKTOK_CHANNEL_ID }}
+          SYMBA_TIKTOK_MODE: ${{ inputs.mode }}
+        run: node cloud/buffer-tiktok.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.mode == 'DRAFT' }}
+        with:
+          name: symba-tiktok
+          path: reel-preview/
+          retention-days: 2
+          if-no-files-found: ignore
