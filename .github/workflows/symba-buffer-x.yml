@@ -3,13 +3,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: CHECK leitura; DRAFT rascunho; LIVE envia uma oferta real
+        description: CHECK leitura; DRAFT rascunho; LIVE envio real; AUTOMATICO cron
         type: choice
         default: CHECK
         options:
           - CHECK
           - DRAFT
           - LIVE
+          - AUTOMATICO
 permissions:
   contents: read
 concurrency:
