@@ -40,10 +40,13 @@ async function run(){
  console.log('Vídeo recebido pelo Buffer.');
  const text='Achadinho Symba! Confira na vitrine: symbaofertas.netlify.app. Publicidade: posso receber comissão. #achadinhos #ofertas #shopee';
  if(auto){const rows=await db('symba_tiktok_drafts?on_conflict=external_id','POST',{external_id:meta.external_id,status:'uncertain'},'resolution=ignore-duplicates,return=representation');if(!rows.length){console.log('Oferta já reservada');return}}
- const result=await graph('mutation{createPost(input:{text:'+q(text)+',channelId:'+q(id)+',schedulingType:notification,mode:addToQueue,saveToDraft:true,assets:[{video:{id:'+q(asset.id)+',metadata:{thumbnailOffset:2000}}}]}){... on PostActionSuccess{post{id assets{id mimeType}}} ... on MutationError{message}}}');
+ const dueAt=auto?new Date(Date.now()+5*60000).toISOString():null;
+ const scheduling=auto?'mode:customScheduled,dueAt:'+q(dueAt)+',saveToDraft:false':'mode:addToQueue,saveToDraft:true';
+ const result=await graph('mutation{createPost(input:{text:'+q(text)+',channelId:'+q(id)+',schedulingType:notification,'+scheduling+',assets:[{video:{id:'+q(asset.id)+',metadata:{thumbnailOffset:2000}}}]}){... on PostActionSuccess{post{id dueAt assets{id mimeType}}} ... on MutationError{message}}}');
  const post=result.createPost?.post;
- if(!post?.id||!post.assets?.length)throw Error('Buffer não confirmou rascunho com vídeo');
+ if(!post?.id||!post.assets?.length)throw Error('Buffer não confirmou envio de vídeo');
+ // Status draft is the legacy database marker for a prepared, not automatically published post.
  if(auto)await db('symba_tiktok_drafts?'+new URLSearchParams({external_id:'eq.'+meta.external_id}),'PATCH',{status:'draft',remote_id:post.id},'return=minimal');
- console.log('Rascunho TikTok criado: '+post.id+'. Nenhuma publicação enviada. Configure divulgação comercial antes de publicar.');
+ console.log(auto?'Notificação TikTok agendada: '+post.id+' para '+(post.dueAt||dueAt)+'. Finalize manualmente no TikTok com divulgação comercial.':'Rascunho TikTok criado: '+post.id+'. Nenhuma publicação enviada.');
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1});
