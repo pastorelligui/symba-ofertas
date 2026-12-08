@@ -8,6 +8,7 @@ on:
         type: choice
         options:
           - SIMULAR
+          - SIMULAR_V2
           - PUBLICAR
           - AUTOMATICO
 permissions:
@@ -34,12 +35,16 @@ jobs:
           python3 -m venv /tmp/symba-reels
           /tmp/symba-reels/bin/pip install 'Pillow==12.1.1'
           echo "/tmp/symba-reels/bin" >> "$GITHUB_PATH"
+      - name: Preparar voz V2
+        if: ${{ inputs.mode == 'SIMULAR_V2' }}
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng
       - name: Gerar Reel
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID || vars.INSTAGRAM_USER_ID || '17841427934480357' }}
           INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          SYMBA_REEL_RENDERER: ${{ inputs.mode == 'SIMULAR_V2' && 'v2' || 'v1' }}
           SYMBA_REEL_REAL: ${{ inputs.mode == 'PUBLICAR' || (inputs.mode == 'AUTOMATICO' && vars.SYMBA_REELS_ENABLED == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true') }}
         run: node cloud/reels.mjs
       - uses: actions/upload-artifact@v4
