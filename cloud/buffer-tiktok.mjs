@@ -9,7 +9,10 @@ async function graph(query){
  const j=await r.json();if(j.errors?.length||!j.data)throw Error('Buffer rejeitou consulta GraphQL');return j.data;
 }
 async function run(){
- if(!['CHECK','DRAFT'].includes(mode))throw Error('Modo inválido');
+ if(!['CHECK','DRAFT','AUTOMATICO'].includes(mode))throw Error('Modo inválido');
+ const auto=mode==='AUTOMATICO';
+ let meta=null,db=null;
+ if(auto){if(env.SYMBA_TIKTOK_ENABLED!=='true'){console.log('TikTok pausado');return}try{meta=JSON.parse(await fs.readFile('reel-preview/tiktok-offer.json','utf8'))}catch(e){if(e.code==='ENOENT'){console.log('Nenhum vídeo novo para rascunho');return}throw e}if(!meta.external_id)throw Error('Oferta sem ID');const base=new URL(need('SUPABASE_URL'));if(base.origin!=='https://cqhbtygrwughqoxcrspj.supabase.co')throw Error('Projeto inesperado');const key=need('SUPABASE_SERVICE_ROLE_KEY');db=async(path,method='GET',body,prefer)=>{const r=await fetch(base.origin+'/rest/v1/'+path,{method,headers:{apikey:key,...(key.startsWith('sb_secret_')?{}:{Authorization:'Bearer '+key}),'Content-Type':'application/json',...(prefer?{Prefer:prefer}:{})},body:body===undefined?undefined:q(body),redirect:'error',signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error('Registro TikTok HTTP '+r.status);return r.status===204?null:r.json()};const since=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();if((await db('symba_tiktok_drafts?'+new URLSearchParams({created_at:'gte.'+since,select:'external_id',limit:'1'}))).length){console.log('Já houve tentativa nesta hora');return}}
  const orgs=(await graph('{account{organizations{id}}}')).account.organizations;
  const channels=[];
  for(const org of orgs){
@@ -20,7 +23,7 @@ async function run(){
  for(const c of channels)console.log('TikTok: '+q({id:c.id,name:c.name,service:c.service}));
  if(mode==='CHECK'){console.log('CHECK: nenhum rascunho ou publicação criado.');return}
  const id=need('BUFFER_TIKTOK_CHANNEL_ID');
- const channel=channels.find(c=>c.id===id);
+ const channel=channels.find(c=>c.id===id&&c.name.replace(/^@/,'').toLowerCase()==='symbaofertas');
  if(!channel)throw Error('Canal TikTok não confirmado');
  const file=await fs.readFile('reel-preview/symba-reel.mp4');
  if(!file.length||file.length>15000000)throw Error('Vídeo vazio ou acima de 15 MB');
@@ -36,9 +39,11 @@ async function run(){
  if(asset.status!=='ready'||asset.type!=='video')throw Error('Buffer não confirmou vídeo pronto');
  console.log('Vídeo recebido pelo Buffer.');
  const text='Achadinho Symba! Confira na vitrine: symbaofertas.netlify.app. Publicidade: posso receber comissão. #achadinhos #ofertas #shopee';
+ if(auto){const rows=await db('symba_tiktok_drafts?on_conflict=external_id','POST',{external_id:meta.external_id,status:'uncertain'},'resolution=ignore-duplicates,return=representation');if(!rows.length){console.log('Oferta já reservada');return}}
  const result=await graph('mutation{createPost(input:{text:'+q(text)+',channelId:'+q(id)+',schedulingType:notification,mode:addToQueue,saveToDraft:true,assets:[{video:{id:'+q(asset.id)+',metadata:{thumbnailOffset:2000}}}]}){... on PostActionSuccess{post{id assets{id mimeType}}} ... on MutationError{message}}}');
  const post=result.createPost?.post;
  if(!post?.id||!post.assets?.length)throw Error('Buffer não confirmou rascunho com vídeo');
+ if(auto)await db('symba_tiktok_drafts?'+new URLSearchParams({external_id:'eq.'+meta.external_id}),'PATCH',{status:'draft',remote_id:post.id},'return=minimal');
  console.log('Rascunho TikTok criado: '+post.id+'. Nenhuma publicação enviada. Configure divulgação comercial antes de publicar.');
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1});
