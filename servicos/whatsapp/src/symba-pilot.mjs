@@ -35,11 +35,11 @@ function database() {
   };
 }
 
-async function loadSession(db) {
+async function loadSession(db, fresh = false) {
   const key = required('SYMBA_WHATSAPP_SESSION_KEY');
   if (!/^[0-9a-f]{64}$/i.test(key)) throw new PilotError('A chave da sessão precisa ter 64 dígitos hexadecimais.');
   const secret = Buffer.from(key, 'hex');
-  const rows = await db('symba_whatsapp_session?id=eq.pilot&select=encrypted_state');
+  const rows = fresh ? [] : await db('symba_whatsapp_session?id=eq.pilot&select=encrypted_state');
   let data = { creds: initAuthCreds(), keys: {}, groupId: null };
   if (rows.length) {
     const [iv, tag, ciphertext] = rows[0].encrypted_state.split('.').map(x => Buffer.from(x, 'base64'));
@@ -48,10 +48,11 @@ async function loadSession(db) {
     data = JSON.parse(Buffer.concat([cipher.update(ciphertext), cipher.final()]).toString(), BufferJSON.reviver);
   }
 
+  let persistenceEnabled = Boolean(rows.length && data.creds.registered);
   let pending = Promise.resolve();
   let writeError;
   function save() {
-    if (!data.creds.registered) return Promise.resolve();
+    if (!persistenceEnabled || !data.creds.registered) return Promise.resolve();
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', secret, iv);
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(data, BufferJSON.replacer)), cipher.final()]);
@@ -65,6 +66,11 @@ async function loadSession(db) {
   return {
     data,
     save,
+    async confirmPairing() {
+      if (!data.creds.registered) throw new PilotError('Conexão aberta sem confirmação do vínculo.');
+      persistenceEnabled = true;
+      await save();
+    },
     async flush() {
       let current;
       do {
@@ -146,15 +152,17 @@ async function connect(session, pairing) {
         (!pairingRequested && transientCodes.has(status));
       if (!retry || attempt !== 0) {
         const code = status === 'closed' ? 'sem código' : 'código ' + status;
-        throw new PilotError('O WhatsApp encerrou a conexão ' + phase + ' (' + code + ').');
+        const error = new PilotError('O WhatsApp encerrou a conexão ' + phase + ' (' + code + ').');
+        error.disconnectCode = status;
+        throw error;
       }
       if (transientCodes.has(status)) {
         console.log('Conexão interrompida (código ' + status + '). Tentando novamente uma vez.');
       }
-      socket.end(undefined);
+      await socket.end(undefined);
       await session.flush();
     } catch (error) {
-      socket.end(undefined);
+      await socket.end(undefined);
       throw error;
     } finally {
       clearTimeout(timer);
@@ -213,10 +221,25 @@ async function run() {
   if (!['PAREAR', 'CONFERIR', 'ENVIAR'].includes(mode)) throw new PilotError('Modo inválido.');
   const groupName = required('SYMBA_WHATSAPP_TEST_GROUP');
   const db = database();
-  const session = await loadSession(db);
+  let session = await loadSession(db);
   let pairing;
   if (mode === 'PAREAR') {
-    if (session.data.creds.registered) throw new PilotError('Sessão já vinculada. Escolha CONFERIR.');
+    if (session.data.creds.registered) {
+      let existing;
+      try {
+        existing = await connect(session);
+      } catch (error) {
+        if (error.disconnectCode !== DisconnectReason.loggedOut) throw error;
+        console.log('O WhatsApp encerrou o vínculo anterior (401). Preparando novo pareamento.');
+        session = await loadSession(db, true);
+      }
+      if (existing) {
+        await existing.end(undefined);
+        await session.flush();
+        console.log('Sessão existente reconectou. Execute CONFERIR.');
+        return;
+      }
+    }
     const phone = required('SYMBA_WHATSAPP_PAIR_PHONE');
     const code = required('SYMBA_WHATSAPP_PAIR_CODE');
     if (!/^[1-9]\d{7,14}$/.test(phone) || !/^[0-9A-HJKMNP-TV-Z]{8}$/.test(code)) {
@@ -229,7 +252,8 @@ async function run() {
 
   const socket = await connect(session, pairing);
   try {
-    await session.save();
+    if (mode === 'PAREAR') await session.confirmPairing();
+    else await session.save();
     await session.flush();
     if (mode === 'PAREAR') {
       console.log('Sessão vinculada e salva. Execute CONFERIR em uma nova execução.');
@@ -263,7 +287,7 @@ async function run() {
     }
     await sendOffer(db, session, socket, group.id);
   } finally {
-    socket.end(undefined);
+    await socket.end(undefined);
     await session.flush();
   }
 }
