@@ -6,6 +6,8 @@ import pino from 'pino';
 
 class PilotError extends Error {}
 
+const shopeeOfferId = /^\d{1,32}:\d{1,32}$/;
+
 function safeErrorDetails(error) {
   const kind = ['TypeError', 'RangeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(error?.name)
     ? error.name : 'erro interno';
@@ -200,7 +202,7 @@ async function connect(session, pairing) {
 
 async function sendOffer(db, session, socket, groupId) {
   const id = required('SYMBA_WHATSAPP_OFFER_ID');
-  if (!/^\d{1,32}$/.test(id)) throw new PilotError('Informe o ID externo numérico da oferta Shopee.');
+  if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
   const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
   const [previous] = await db('symba_whatsapp_deliveries?' + filter);
   if (previous) {
@@ -310,7 +312,7 @@ async function run() {
       const [offer] = await db('symba_offers?' + query);
       const id = String(offer?.external_id ?? '');
       console.log('Sessão restaurada e grupo conferido. Nenhuma mensagem enviada.');
-      if (/^\d{1,32}$/.test(id)) console.log('ID recente para teste: ' + id);
+      if (shopeeOfferId.test(id)) console.log('ID recente para teste: ' + id);
       else console.log('Nenhuma oferta recente para teste.');
       return;
     }
