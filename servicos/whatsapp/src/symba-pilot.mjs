@@ -43,7 +43,8 @@ function database() {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!response.ok) throw new PilotError('Supabase respondeu HTTP ' + response.status + '.');
-    return response.status === 204 ? null : response.json();
+    if (response.status === 204 || prefer?.split(',').includes('return=minimal')) return null;
+    return response.json();
   };
 }
 
