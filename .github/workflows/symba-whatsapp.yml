@@ -1,0 +1,49 @@
+name: Symba - WhatsApp (piloto)
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Parear, conferir a sessão ou enviar uma oferta ao grupo de teste'
+        type: choice
+        required: true
+        default: CONFERIR
+        options:
+          - CONFERIR
+          - PAREAR
+          - ENVIAR
+      offer_id:
+        description: 'ID externo da oferta Shopee (somente para ENVIAR)'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: symba-whatsapp-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Instalar dependências fixadas
+        working-directory: servicos/whatsapp
+        run: npm ci --omit=dev --no-audit --no-fund
+      - name: Executar piloto do WhatsApp
+        working-directory: servicos/whatsapp
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_WHATSAPP_SESSION_KEY: ${{ secrets.SYMBA_WHATSAPP_SESSION_KEY }}
+          SYMBA_WHATSAPP_TEST_GROUP: ${{ secrets.SYMBA_WHATSAPP_TEST_GROUP }}
+          SYMBA_WHATSAPP_PAIR_PHONE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_PHONE || '' }}
+          SYMBA_WHATSAPP_PAIR_CODE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_CODE || '' }}
+          SYMBA_WHATSAPP_MODE: ${{ inputs.mode }}
+          SYMBA_WHATSAPP_OFFER_ID: ${{ inputs.offer_id }}
+        run: node src/symba-pilot.mjs
