@@ -6,6 +6,18 @@ import pino from 'pino';
 
 class PilotError extends Error {}
 
+function safeErrorDetails(error) {
+  const kind = ['TypeError', 'RangeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(error?.name)
+    ? error.name : 'erro interno';
+  const code = error?.code ?? error?.cause?.code;
+  const networkCodes = ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'];
+  const frame = error?.stack?.split('\n').slice(1)
+    .map(line => line.match(/\/(symba-pilot\.mjs|socket\.js|event-buffer\.js|libsignal\.js|generics\.js):(\d{1,5}):\d{1,5}/))
+    .find(Boolean);
+  return [kind, networkCodes.includes(code) ? code : null, frame ? frame[1] + ':' + frame[2] : null]
+    .filter(Boolean).join(', ');
+}
+
 function required(name) {
   const value = process.env[name]?.trim();
   if (!value) throw new PilotError('Configuração ausente: ' + name);
@@ -53,10 +65,16 @@ async function loadSession(db, fresh = false) {
   let writeError;
   function save() {
     if (!persistenceEnabled || !data.creds.registered) return Promise.resolve();
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', secret, iv);
-    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(data, BufferJSON.replacer)), cipher.final()]);
-    const encrypted = [iv, cipher.getAuthTag(), ciphertext].map(x => x.toString('base64')).join('.');
+    let encrypted;
+    try {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', secret, iv);
+      const ciphertext = Buffer.concat([cipher.update(JSON.stringify(data, BufferJSON.replacer)), cipher.final()]);
+      encrypted = [iv, cipher.getAuthTag(), ciphertext].map(x => x.toString('base64')).join('.');
+    } catch (error) {
+      writeError ||= new PilotError('Falha ao preparar a sessão para salvar (' + safeErrorDetails(error) + ').');
+      return Promise.resolve();
+    }
     pending = pending.then(async () => {
       await db('symba_whatsapp_session?on_conflict=id', 'POST',
         { id: 'pilot', encrypted_state: encrypted }, 'resolution=merge-duplicates,return=minimal');
@@ -129,6 +147,10 @@ async function connect(session, pairing) {
       const status = await new Promise((resolve, reject) => {
         timer = setTimeout(() => reject(new PilotError('Tempo de conexão ou pareamento esgotado.')), pairing ? 180000 : 45000);
         onUpdate = update => {
+          if (update.isNewLogin && pairing) {
+            phase = 'após o WhatsApp confirmar o dispositivo';
+            console.log('WhatsApp confirmou o dispositivo. Aguardando abertura da conexão.');
+          }
           if (update.connection === 'open') resolve('open');
           if (update.connection === 'close') {
             const code = update.lastDisconnect?.error?.output?.statusCode;
@@ -148,6 +170,9 @@ async function connect(session, pairing) {
         socket.ev.on('connection.update', onUpdate);
       });
       if (status === 'open') return socket;
+      if (status === DisconnectReason.restartRequired && pairing) {
+        console.log('O WhatsApp solicitou a reconexão após o pareamento.');
+      }
       const retry = status === DisconnectReason.restartRequired ||
         (!pairingRequested && transientCodes.has(status));
       if (!retry || attempt !== 0) {
@@ -163,7 +188,8 @@ async function connect(session, pairing) {
       await session.flush();
     } catch (error) {
       await socket.end(undefined);
-      throw error;
+      if (error instanceof PilotError) throw error;
+      throw new PilotError('Falha ' + phase + ' (' + safeErrorDetails(error) + ').');
     } finally {
       clearTimeout(timer);
       socket.ev.off('connection.update', onUpdate);
@@ -252,8 +278,10 @@ async function run() {
 
   const socket = await connect(session, pairing);
   try {
-    if (mode === 'PAREAR') await session.confirmPairing();
-    else await session.save();
+    if (mode === 'PAREAR') {
+      console.log('Conexão aberta. Salvando a sessão no Supabase.');
+      await session.confirmPairing();
+    } else await session.save();
     await session.flush();
     if (mode === 'PAREAR') {
       console.log('Sessão vinculada e salva. Execute CONFERIR em uma nova execução.');
@@ -293,6 +321,6 @@ async function run() {
 }
 
 run().catch(error => {
-  console.error('Piloto WhatsApp: ' + (error instanceof PilotError ? error.message : 'falha ao executar.'));
+  console.error('Piloto WhatsApp: ' + (error instanceof PilotError ? error.message : 'falha ao executar (' + safeErrorDetails(error) + ').'));
   process.exitCode = 1;
 });
