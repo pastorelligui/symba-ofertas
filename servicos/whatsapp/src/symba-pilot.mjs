@@ -100,6 +100,7 @@ async function loadSession(db) {
 }
 
 async function connect(session, pairing) {
+  const transientCodes = new Set([408, 428, 503]);
   for (let attempt = 0; attempt < 2; attempt++) {
     const socket = makeWASocket({
       auth: session.auth,
@@ -115,18 +116,23 @@ async function connect(session, pairing) {
     });
     let timer;
     let onUpdate;
+    let pairingRequested = false;
+    let phase = 'antes do desafio de pareamento';
+    if (session.data.creds.registered) phase = 'ao restaurar a sessão';
     try {
       const status = await new Promise((resolve, reject) => {
-        let requested = false;
         timer = setTimeout(() => reject(new PilotError('Tempo de conexão ou pareamento esgotado.')), pairing ? 180000 : 45000);
         onUpdate = update => {
           if (update.connection === 'open') resolve('open');
           if (update.connection === 'close') {
-            resolve(update.lastDisconnect?.error?.output?.statusCode ?? 'closed');
+            const code = update.lastDisconnect?.error?.output?.statusCode;
+            resolve(Number.isInteger(code) ? code : 'closed');
           }
-          if (update.qr && pairing && attempt === 0 && !requested) {
-            requested = true;
+          if (update.qr && pairing && !session.data.creds.registered && !pairingRequested) {
+            pairingRequested = true;
+            phase = 'ao solicitar o código';
             socket.requestPairingCode(pairing.phone, pairing.code).then(() => {
+              phase = 'aguardando a confirmação no celular';
               console.log('Código solicitado. Use o código do Secret em Aparelhos conectados no celular.');
             }, () => reject(new PilotError('O WhatsApp recusou o pedido de pareamento.')));
           } else if (update.qr && !pairing) {
@@ -136,8 +142,14 @@ async function connect(session, pairing) {
         socket.ev.on('connection.update', onUpdate);
       });
       if (status === 'open') return socket;
-      if (status !== DisconnectReason.restartRequired || attempt !== 0) {
-        throw new PilotError('O WhatsApp encerrou a conexão. Confira os aparelhos conectados.');
+      const retry = status === DisconnectReason.restartRequired ||
+        (!pairingRequested && transientCodes.has(status));
+      if (!retry || attempt !== 0) {
+        const code = status === 'closed' ? 'sem código' : 'código ' + status;
+        throw new PilotError('O WhatsApp encerrou a conexão ' + phase + ' (' + code + ').');
+      }
+      if (transientCodes.has(status)) {
+        console.log('Conexão interrompida (código ' + status + '). Tentando novamente uma vez.');
       }
       socket.end(undefined);
       await session.flush();
