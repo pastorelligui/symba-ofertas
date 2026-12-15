@@ -278,6 +278,35 @@ async function sendOffer(db, session, socket, groupId) {
   console.log('Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
+async function findUnsentOffers(db) {
+  const pageSize = 50;
+  const query = new URLSearchParams({
+    source: 'eq.shopee',
+    select: 'external_id',
+    image_url: 'not.is.null',
+    observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
+    order: 'observed_at.desc,external_id.asc',
+    limit: String(pageSize),
+  });
+  const available = [];
+  for (let offset = 0; available.length < 3; offset += pageSize) {
+    query.set('offset', String(offset));
+    const offers = await db('symba_offers?' + query);
+    const ids = offers.map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
+    if (ids.length) {
+      const filter = new URLSearchParams({
+        select: 'offer_id',
+        offer_id: 'in.(' + ids.map(id => '"' + id + '"').join(',') + ')',
+      });
+      const deliveries = await db('symba_whatsapp_deliveries?' + filter);
+      const blocked = new Set(deliveries.map(delivery => delivery.offer_id));
+      available.push(...ids.filter(id => !blocked.has(id)).slice(0, 3 - available.length));
+    }
+    if (offers.length < pageSize) break;
+  }
+  return available;
+}
+
 async function run() {
   const mode = required('SYMBA_WHATSAPP_MODE');
   if (!['PAREAR', 'CONFERIR', 'ENVIAR'].includes(mode)) throw new PilotError('Modo inválido.');
@@ -338,15 +367,10 @@ async function run() {
     }
     if (session.data.groupId !== group.id) throw new PilotError('O grupo de teste não corresponde ao grupo conferido.');
     if (mode === 'CONFERIR') {
-      const query = new URLSearchParams({
-        source: 'eq.shopee', select: 'external_id', image_url: 'not.is.null', observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
-        order: 'observed_at.desc', limit: '1',
-      });
-      const [offer] = await db('symba_offers?' + query);
-      const id = String(offer?.external_id ?? '');
       console.log('Sessão restaurada e grupo conferido. Nenhuma mensagem enviada.');
-      if (shopeeOfferId.test(id)) console.log('ID recente para teste: ' + id);
-      else console.log('Nenhuma oferta recente com foto para teste.');
+      const ids = await findUnsentOffers(db);
+      for (const id of ids) console.log('ID disponível para teste: ' + id);
+      if (!ids.length) console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
     }
     await sendOffer(db, session, socket, group.id);
