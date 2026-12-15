@@ -1,18 +1,23 @@
-name: Symba - WhatsApp (piloto)
+name: Symba - WhatsApp
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Parear, conferir a sessão ou enviar uma oferta ao grupo de teste'
+        description: 'Parear, validar um grupo ou enviar uma oferta'
         type: choice
         required: true
         default: CONFERIR
         options:
           - CONFERIR
+          - CONFERIR_DESTINO
+          - AUTOMATICO
           - PAREAR
           - ENVIAR
       offer_id:
         description: 'ID externo da oferta Shopee (somente para ENVIAR)'
+        type: string
+      scheduled_slot:
+        description: 'Horário UTC informado pelo Supabase Cron (somente AUTOMATICO)'
         type: string
 permissions:
   contents: read
@@ -35,7 +40,7 @@ jobs:
       - name: Instalar dependências fixadas
         working-directory: servicos/whatsapp
         run: npm ci --omit=dev --no-audit --no-fund
-      - name: Executar piloto do WhatsApp
+      - name: Executar WhatsApp
         working-directory: servicos/whatsapp
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -45,5 +50,6 @@ jobs:
           SYMBA_WHATSAPP_PAIR_PHONE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_PHONE || '' }}
           SYMBA_WHATSAPP_PAIR_CODE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_CODE || '' }}
           SYMBA_WHATSAPP_MODE: ${{ inputs.mode }}
+          SYMBA_WHATSAPP_SLOT: ${{ inputs.scheduled_slot }}
           SYMBA_WHATSAPP_OFFER_ID: ${{ inputs.offer_id }}
         run: node src/symba-pilot.mjs
