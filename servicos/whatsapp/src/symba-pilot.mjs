@@ -5,8 +5,20 @@ import makeWASocket, {
 import pino from 'pino';
 
 class PilotError extends Error {}
+class OfferUnavailable extends PilotError {}
 
 const shopeeOfferId = /^\d{1,32}:\d{1,32}$/;
+const deliveryGroupName = 'Symba Ofertas';
+const localHour = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'America/Sao_Paulo', hour: '2-digit', hourCycle: 'h23',
+});
+
+function isCurrentSlot(slot) {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:(22|52):00Z$/.test(slot)) return false;
+  const time = Date.parse(slot);
+  return Number.isFinite(time) && Date.now() >= time && Date.now() - time < 25 * 60000 &&
+    Number(localHour.format(time)) >= 6 && Number(localHour.format(Date.now())) >= 6;
+}
 
 function safeErrorDetails(error) {
   const kind = ['TypeError', 'RangeError', 'SyntaxError', 'AbortError', 'TimeoutError'].includes(error?.name)
@@ -204,7 +216,7 @@ async function downloadOfferPhoto(value) {
   const url = URL.canParse(value) ? new URL(value) : null;
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
       !/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/i.test(url.hostname)) {
-    throw new PilotError('A oferta não tem uma URL de imagem válida da Shopee. Escolha outra oferta.');
+    throw new OfferUnavailable('A oferta não tem uma URL de imagem válida da Shopee. Escolha outra oferta.');
   }
 
   const maxBytes = 8 * 1024 * 1024;
@@ -214,26 +226,25 @@ async function downloadOfferPhoto(value) {
     if (!response.ok || !response.body || !['image/jpeg', 'image/png', 'image/webp'].includes(mimetype) ||
         Number(response.headers.get('content-length')) > maxBytes) {
       await response.body?.cancel();
-      throw new PilotError('Imagem da oferta indisponível, incompatível ou acima de 8 MB.');
+      throw new OfferUnavailable('Imagem da oferta indisponível, incompatível ou acima de 8 MB.');
     }
 
     const chunks = [];
     let size = 0;
     for await (const chunk of response.body) {
       size += chunk.length;
-      if (size > maxBytes) throw new PilotError('A imagem da oferta excede 8 MB.');
+      if (size > maxBytes) throw new OfferUnavailable('A imagem da oferta excede 8 MB.');
       chunks.push(chunk);
     }
-    if (!size) throw new PilotError('A imagem da oferta está vazia.');
+    if (!size) throw new OfferUnavailable('A imagem da oferta está vazia.');
     return { image: Buffer.concat(chunks, size), mimetype };
   } catch (error) {
     if (error instanceof PilotError) throw error;
-    throw new PilotError('Falha ao carregar a foto da Shopee. Tente novamente ou escolha outra oferta.');
+    throw new OfferUnavailable('Falha ao carregar a foto da Shopee. Tente novamente ou escolha outra oferta.');
   }
 }
 
-async function sendOffer(db, session, socket, groupId) {
-  const id = required('SYMBA_WHATSAPP_OFFER_ID');
+async function sendOffer(db, session, socket, groupId, id, slot) {
   if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
   const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
   const [previous] = await db('symba_whatsapp_deliveries?' + filter);
@@ -256,16 +267,21 @@ async function sendOffer(db, session, socket, groupId) {
   if (!(timestamp >= Date.now() - 86400000 && timestamp <= Date.now() + 60000) ||
       !title || !Number.isFinite(price) || price <= 0 || !url ||
       url.origin !== 'https://s.shopee.com.br' || url.username || url.password || url.href.length > 230) {
-    throw new PilotError('Oferta inválida ou fora das últimas 24 horas.');
+    throw new OfferUnavailable('Oferta inválida ou fora das últimas 24 horas.');
   }
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
-  const caption = ['🧪 Piloto Symba Ofertas', title, prefix + value, url.href,
+  const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
+  const caption = [heading, title, prefix + value, url.href,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
   const photo = await downloadOfferPhoto(offer.image_url);
+  if (slot && !isCurrentSlot(slot)) {
+    console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
+    return;
+  }
   const reservation = await db('symba_whatsapp_deliveries?on_conflict=offer_id', 'POST',
-    { offer_id: id }, 'resolution=ignore-duplicates,return=representation');
+    { offer_id: id, ...(slot && { scheduled_slot: slot }) }, 'resolution=ignore-duplicates,return=representation');
   if (!reservation.length) throw new PilotError('A oferta já foi reservada por outra execução.');
   try {
     const sent = await socket.sendMessage(groupId, { ...photo, caption });
@@ -275,7 +291,8 @@ async function sendOffer(db, session, socket, groupId) {
   } catch {
     throw new PilotError('Resultado do envio incerto. Confira o grupo. A reserva foi mantida para evitar duplicatas.');
   }
-  console.log('Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
+  console.log(slot ? 'Oferta com foto submetida ao grupo Symba Ofertas.' :
+    'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
 async function findUnsentOffers(db) {
@@ -309,8 +326,20 @@ async function findUnsentOffers(db) {
 
 async function run() {
   const mode = required('SYMBA_WHATSAPP_MODE');
-  if (!['PAREAR', 'CONFERIR', 'ENVIAR'].includes(mode)) throw new PilotError('Modo inválido.');
-  const groupName = required('SYMBA_WHATSAPP_TEST_GROUP');
+  if (!['PAREAR', 'CONFERIR', 'CONFERIR_DESTINO', 'ENVIAR', 'AUTOMATICO'].includes(mode)) {
+    throw new PilotError('Modo inválido.');
+  }
+  const automatic = mode === 'AUTOMATICO';
+  const production = automatic || mode === 'CONFERIR_DESTINO';
+  const groupName = production ? deliveryGroupName : required('SYMBA_WHATSAPP_TEST_GROUP');
+  let slot;
+  if (automatic) {
+    slot = required('SYMBA_WHATSAPP_SLOT');
+    if (!isCurrentSlot(slot)) {
+      console.log('Horário de envio expirado ou inválido. Nenhuma mensagem enviada.');
+      return;
+    }
+  }
   const db = database();
   let session = await loadSession(db);
   let pairing;
@@ -341,6 +370,19 @@ async function run() {
     throw new PilotError('Sessão indisponível. Execute PAREAR primeiro.');
   }
 
+  if (automatic) {
+    if (!session.data.deliveryGroupId) {
+      throw new PilotError('Confirme o grupo Symba Ofertas no modo CONFERIR_DESTINO antes de agendar.');
+    }
+    const previous = await db('symba_whatsapp_deliveries?' + new URLSearchParams({
+      scheduled_slot: 'eq.' + slot, select: 'status', limit: '1',
+    }));
+    if (previous.length) {
+      console.log('Este horário já tem um envio registrado. Nenhuma mensagem adicional.');
+      return;
+    }
+  }
+
   const socket = await connect(session, pairing);
   try {
     if (mode === 'PAREAR') {
@@ -357,8 +399,38 @@ async function run() {
     const matches = groups.filter(group => group.subject === groupName);
     const [group] = matches;
     if (matches.length !== 1 || !group.id.endsWith('@g.us') || group.isCommunity ||
-        group.isCommunityAnnounce || !group.participants?.length || group.participants.length > 5) {
-      throw new PilotError('Use um único grupo fechado de teste, com o nome exato do Secret e até cinco participantes.');
+        group.isCommunityAnnounce || !group.participants?.length || (!production && group.participants.length > 5)) {
+      throw new PilotError(production
+        ? 'O número vinculado precisa participar de um único grupo chamado Symba Ofertas.'
+        : 'Use um único grupo fechado de teste, com o nome exato do Secret e até cinco participantes.');
+    }
+    if (production) {
+      if (session.data.deliveryGroupId && session.data.deliveryGroupId !== group.id) {
+        throw new PilotError('O grupo encontrado tem um ID diferente do destino cadastrado.');
+      }
+      if (mode === 'CONFERIR_DESTINO') {
+        session.data.deliveryGroupId = group.id;
+        await session.save();
+        await session.flush();
+        console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
+        return;
+      }
+      const ids = await findUnsentOffers(db);
+      for (const id of ids) {
+        if (!isCurrentSlot(slot)) {
+          console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
+          return;
+        }
+        try {
+          await sendOffer(db, session, socket, group.id, id, slot);
+          return;
+        } catch (error) {
+          if (!(error instanceof OfferUnavailable)) throw error;
+          console.log('Oferta ignorada: ' + error.message);
+        }
+      }
+      console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
+      return;
     }
     if (mode === 'CONFERIR' && !session.data.groupId) {
       session.data.groupId = group.id;
@@ -373,7 +445,7 @@ async function run() {
       if (!ids.length) console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
     }
-    await sendOffer(db, session, socket, group.id);
+    await sendOffer(db, session, socket, group.id, required('SYMBA_WHATSAPP_OFFER_ID'));
   } finally {
     await socket.end(undefined);
     await session.flush();
