@@ -1,0 +1,262 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import makeWASocket, {
+  Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto,
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+
+class PilotError extends Error {}
+
+function required(name) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new PilotError('Configuração ausente: ' + name);
+  return value;
+}
+
+function database() {
+  const base = new URL(required('SUPABASE_URL'));
+  if (base.protocol !== 'https:' || !base.hostname.endsWith('.supabase.co') ||
+      base.username || base.password || base.port) throw new PilotError('URL do Supabase inválida.');
+  const key = required('SUPABASE_SERVICE_ROLE_KEY');
+  return async (path, method = 'GET', body, prefer) => {
+    const response = await fetch(new URL('/rest/v1/' + path, base), {
+      method,
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        apikey: key,
+        ...(!key.startsWith('sb_secret_') && { Authorization: 'Bearer ' + key }),
+        'Content-Type': 'application/json',
+        ...(prefer && { Prefer: prefer }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) throw new PilotError('Supabase respondeu HTTP ' + response.status + '.');
+    return response.status === 204 ? null : response.json();
+  };
+}
+
+async function loadSession(db) {
+  const key = required('SYMBA_WHATSAPP_SESSION_KEY');
+  if (!/^[0-9a-f]{64}$/i.test(key)) throw new PilotError('A chave da sessão precisa ter 64 dígitos hexadecimais.');
+  const secret = Buffer.from(key, 'hex');
+  const rows = await db('symba_whatsapp_session?id=eq.pilot&select=encrypted_state');
+  let data = { creds: initAuthCreds(), keys: {}, groupId: null };
+  if (rows.length) {
+    const [iv, tag, ciphertext] = rows[0].encrypted_state.split('.').map(x => Buffer.from(x, 'base64'));
+    const cipher = createDecipheriv('aes-256-gcm', secret, iv);
+    cipher.setAuthTag(tag);
+    data = JSON.parse(Buffer.concat([cipher.update(ciphertext), cipher.final()]).toString(), BufferJSON.reviver);
+  }
+
+  let pending = Promise.resolve();
+  let writeError;
+  function save() {
+    if (!data.creds.registered) return Promise.resolve();
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', secret, iv);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(data, BufferJSON.replacer)), cipher.final()]);
+    const encrypted = [iv, cipher.getAuthTag(), ciphertext].map(x => x.toString('base64')).join('.');
+    pending = pending.then(async () => {
+      await db('symba_whatsapp_session?on_conflict=id', 'POST',
+        { id: 'pilot', encrypted_state: encrypted }, 'resolution=merge-duplicates,return=minimal');
+    }).catch(error => { writeError ||= error; });
+    return pending;
+  }
+  return {
+    data,
+    save,
+    async flush() {
+      let current;
+      do {
+        current = pending;
+        await current;
+      } while (current !== pending);
+      if (writeError) throw writeError;
+    },
+    auth: {
+      creds: data.creds,
+      keys: {
+        async get(type, ids) {
+          const bucket = data.keys[type] ?? {};
+          return Object.fromEntries(ids.filter(id => Object.hasOwn(bucket, id)).map(id => {
+            const value = bucket[id];
+            return [id, type === 'app-state-sync-key' ? proto.Message.AppStateSyncKeyData.fromObject(value) : value];
+          }));
+        },
+        async set(changes) {
+          for (const [type, entries] of Object.entries(changes)) {
+            const bucket = data.keys[type] ??= {};
+            for (const [id, value] of Object.entries(entries)) {
+              if (value == null) delete bucket[id];
+              else bucket[id] = value;
+            }
+          }
+          await save();
+          if (writeError) throw writeError;
+        },
+      },
+    },
+  };
+}
+
+async function connect(session, pairing) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const socket = makeWASocket({
+      auth: session.auth,
+      browser: Browsers.macOS('Chrome'),
+      logger: pino({ level: 'silent' }),
+      markOnlineOnConnect: false,
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+    });
+    socket.ev.on('creds.update', update => {
+      Object.assign(session.data.creds, update);
+      void session.save();
+    });
+    let timer;
+    let onUpdate;
+    try {
+      const status = await new Promise((resolve, reject) => {
+        let requested = false;
+        timer = setTimeout(() => reject(new PilotError('Tempo de conexão ou pareamento esgotado.')), pairing ? 180000 : 45000);
+        onUpdate = update => {
+          if (update.connection === 'open') resolve('open');
+          if (update.connection === 'close') {
+            resolve(update.lastDisconnect?.error?.output?.statusCode ?? 'closed');
+          }
+          if (update.qr && pairing && attempt === 0 && !requested) {
+            requested = true;
+            socket.requestPairingCode(pairing.phone, pairing.code).then(() => {
+              console.log('Código solicitado. Use o código do Secret em Aparelhos conectados no celular.');
+            }, () => reject(new PilotError('O WhatsApp recusou o pedido de pareamento.')));
+          } else if (update.qr && !pairing) {
+            reject(new PilotError('O WhatsApp pediu novo pareamento.'));
+          }
+        };
+        socket.ev.on('connection.update', onUpdate);
+      });
+      if (status === 'open') return socket;
+      if (status !== DisconnectReason.restartRequired || attempt !== 0) {
+        throw new PilotError('O WhatsApp encerrou a conexão. Confira os aparelhos conectados.');
+      }
+      socket.end(undefined);
+      await session.flush();
+    } catch (error) {
+      socket.end(undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      socket.ev.off('connection.update', onUpdate);
+    }
+  }
+}
+
+async function sendOffer(db, session, socket, groupId) {
+  const id = required('SYMBA_WHATSAPP_OFFER_ID');
+  if (!/^\d{1,32}$/.test(id)) throw new PilotError('Informe o ID externo numérico da oferta Shopee.');
+  const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
+  const [previous] = await db('symba_whatsapp_deliveries?' + filter);
+  if (previous) {
+    if (previous.status === 'submitted') {
+      console.log('Oferta já submetida. Nenhuma mensagem adicional.');
+      return;
+    }
+    throw new PilotError('Envio anterior incerto. Confira o grupo antes de qualquer reenvio.');
+  }
+
+  const [offer] = await db('symba_offers?' + new URLSearchParams({
+    source: 'eq.shopee', external_id: 'eq.' + id, limit: '1',
+    select: 'title,affiliate_url,observed_at,price,price_max',
+  }));
+  const timestamp = Date.parse(offer?.observed_at);
+  const title = String(offer?.title ?? '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 160);
+  const price = Number(offer?.price);
+  const url = URL.canParse(offer?.affiliate_url) ? new URL(offer.affiliate_url) : null;
+  if (!(timestamp >= Date.now() - 86400000 && timestamp <= Date.now() + 60000) ||
+      !title || !Number.isFinite(price) || price <= 0 || !url ||
+      url.origin !== 'https://s.shopee.com.br' || url.username || url.password || url.href.length > 230) {
+    throw new PilotError('Oferta inválida ou fora das últimas 24 horas.');
+  }
+  const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
+  const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
+  const text = ['🧪 Piloto Symba Ofertas', title, prefix + value, url.href,
+    'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
+
+  const reservation = await db('symba_whatsapp_deliveries?on_conflict=offer_id', 'POST',
+    { offer_id: id }, 'resolution=ignore-duplicates,return=representation');
+  if (!reservation.length) throw new PilotError('A oferta já foi reservada por outra execução.');
+  try {
+    const sent = await socket.sendMessage(groupId, { text, linkPreview: null });
+    if (!sent?.key?.id) throw new PilotError('ID ausente.');
+    await session.flush();
+    await db('symba_whatsapp_deliveries?' + filter, 'PATCH', { status: 'submitted' }, 'return=minimal');
+  } catch {
+    throw new PilotError('Resultado do envio incerto. Confira o grupo. A reserva foi mantida para evitar duplicatas.');
+  }
+  console.log('Oferta submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
+}
+
+async function run() {
+  const mode = required('SYMBA_WHATSAPP_MODE');
+  if (!['PAREAR', 'CONFERIR', 'ENVIAR'].includes(mode)) throw new PilotError('Modo inválido.');
+  const groupName = required('SYMBA_WHATSAPP_TEST_GROUP');
+  const db = database();
+  const session = await loadSession(db);
+  let pairing;
+  if (mode === 'PAREAR') {
+    if (session.data.creds.registered) throw new PilotError('Sessão já vinculada. Escolha CONFERIR.');
+    const phone = required('SYMBA_WHATSAPP_PAIR_PHONE');
+    const code = required('SYMBA_WHATSAPP_PAIR_CODE');
+    if (!/^[1-9]\d{7,14}$/.test(phone) || !/^[0-9A-HJKMNP-TV-Z]{8}$/.test(code)) {
+      throw new PilotError('Confira o telefone internacional e o código de oito caracteres.');
+    }
+    pairing = { phone, code };
+  } else if (!session.data.creds.registered) {
+    throw new PilotError('Sessão indisponível. Execute PAREAR primeiro.');
+  }
+
+  const socket = await connect(session, pairing);
+  try {
+    await session.save();
+    await session.flush();
+    if (mode === 'PAREAR') {
+      console.log('Sessão vinculada e salva. Execute CONFERIR em uma nova execução.');
+      return;
+    }
+
+    const groups = Object.values(await socket.groupFetchAllParticipating());
+    const matches = groups.filter(group => group.subject === groupName);
+    const [group] = matches;
+    if (matches.length !== 1 || !group.id.endsWith('@g.us') || group.isCommunity ||
+        group.isCommunityAnnounce || !group.participants?.length || group.participants.length > 5) {
+      throw new PilotError('Use um único grupo fechado de teste, com o nome exato do Secret e até cinco participantes.');
+    }
+    if (mode === 'CONFERIR' && !session.data.groupId) {
+      session.data.groupId = group.id;
+      await session.save();
+      await session.flush();
+    }
+    if (session.data.groupId !== group.id) throw new PilotError('O grupo de teste não corresponde ao grupo conferido.');
+    if (mode === 'CONFERIR') {
+      const query = new URLSearchParams({
+        source: 'eq.shopee', select: 'external_id', observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
+        order: 'observed_at.desc', limit: '1',
+      });
+      const [offer] = await db('symba_offers?' + query);
+      const id = String(offer?.external_id ?? '');
+      console.log('Sessão restaurada e grupo conferido. Nenhuma mensagem enviada.');
+      if (/^\d{1,32}$/.test(id)) console.log('ID recente para teste: ' + id);
+      else console.log('Nenhuma oferta recente para teste.');
+      return;
+    }
+    await sendOffer(db, session, socket, group.id);
+  } finally {
+    socket.end(undefined);
+    await session.flush();
+  }
+}
+
+run().catch(error => {
+  console.error('Piloto WhatsApp: ' + (error instanceof PilotError ? error.message : 'falha ao executar.'));
+  process.exitCode = 1;
+});
