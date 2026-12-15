@@ -22,7 +22,7 @@ declare
   v_slot text := to_char(v_now at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI":00Z"');
 begin
   if v_hour < 6 or not (
-    v_minute = 22 or (v_minute = 52 and v_hour in (8, 11, 13, 17, 19, 21))
+    v_minute = 22 or (v_minute = 52 and (v_hour between 8 and 13 or v_hour between 16 and 21))
   ) then
     return null;
   end if;
