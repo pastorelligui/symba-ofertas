@@ -200,6 +200,38 @@ async function connect(session, pairing) {
   }
 }
 
+async function downloadOfferPhoto(value) {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/i.test(url.hostname)) {
+    throw new PilotError('A oferta não tem uma URL de imagem válida da Shopee. Escolha outra oferta.');
+  }
+
+  const maxBytes = 8 * 1024 * 1024;
+  try {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+    const mimetype = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if (!response.ok || !response.body || !['image/jpeg', 'image/png', 'image/webp'].includes(mimetype) ||
+        Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body?.cancel();
+      throw new PilotError('Imagem da oferta indisponível, incompatível ou acima de 8 MB.');
+    }
+
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > maxBytes) throw new PilotError('A imagem da oferta excede 8 MB.');
+      chunks.push(chunk);
+    }
+    if (!size) throw new PilotError('A imagem da oferta está vazia.');
+    return { image: Buffer.concat(chunks, size), mimetype };
+  } catch (error) {
+    if (error instanceof PilotError) throw error;
+    throw new PilotError('Falha ao carregar a foto da Shopee. Tente novamente ou escolha outra oferta.');
+  }
+}
+
 async function sendOffer(db, session, socket, groupId) {
   const id = required('SYMBA_WHATSAPP_OFFER_ID');
   if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
@@ -215,7 +247,7 @@ async function sendOffer(db, session, socket, groupId) {
 
   const [offer] = await db('symba_offers?' + new URLSearchParams({
     source: 'eq.shopee', external_id: 'eq.' + id, limit: '1',
-    select: 'title,affiliate_url,observed_at,price,price_max',
+    select: 'title,affiliate_url,image_url,observed_at,price,price_max',
   }));
   const timestamp = Date.parse(offer?.observed_at);
   const title = String(offer?.title ?? '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 160);
@@ -228,21 +260,22 @@ async function sendOffer(db, session, socket, groupId) {
   }
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
-  const text = ['🧪 Piloto Symba Ofertas', title, prefix + value, url.href,
+  const caption = ['🧪 Piloto Symba Ofertas', title, prefix + value, url.href,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
+  const photo = await downloadOfferPhoto(offer.image_url);
   const reservation = await db('symba_whatsapp_deliveries?on_conflict=offer_id', 'POST',
     { offer_id: id }, 'resolution=ignore-duplicates,return=representation');
   if (!reservation.length) throw new PilotError('A oferta já foi reservada por outra execução.');
   try {
-    const sent = await socket.sendMessage(groupId, { text, linkPreview: null });
+    const sent = await socket.sendMessage(groupId, { ...photo, caption });
     if (!sent?.key?.id) throw new PilotError('ID ausente.');
     await session.flush();
     await db('symba_whatsapp_deliveries?' + filter, 'PATCH', { status: 'submitted' }, 'return=minimal');
   } catch {
     throw new PilotError('Resultado do envio incerto. Confira o grupo. A reserva foi mantida para evitar duplicatas.');
   }
-  console.log('Oferta submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
+  console.log('Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
 async function run() {
@@ -306,14 +339,14 @@ async function run() {
     if (session.data.groupId !== group.id) throw new PilotError('O grupo de teste não corresponde ao grupo conferido.');
     if (mode === 'CONFERIR') {
       const query = new URLSearchParams({
-        source: 'eq.shopee', select: 'external_id', observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
+        source: 'eq.shopee', select: 'external_id', image_url: 'not.is.null', observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
         order: 'observed_at.desc', limit: '1',
       });
       const [offer] = await db('symba_offers?' + query);
       const id = String(offer?.external_id ?? '');
       console.log('Sessão restaurada e grupo conferido. Nenhuma mensagem enviada.');
       if (shopeeOfferId.test(id)) console.log('ID recente para teste: ' + id);
-      else console.log('Nenhuma oferta recente para teste.');
+      else console.log('Nenhuma oferta recente com foto para teste.');
       return;
     }
     await sendOffer(db, session, socket, group.id);
