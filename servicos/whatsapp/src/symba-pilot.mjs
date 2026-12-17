@@ -3,6 +3,7 @@ import makeWASocket, {
   Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
+import { isPetOffer, petCampaignSlot, taggedWhatsAppLink } from '../../../cloud/whatsapp-pet-campaign.mjs';
 
 class PilotError extends Error {}
 class OfferUnavailable extends PilotError {}
@@ -244,7 +245,7 @@ async function downloadOfferPhoto(value) {
   }
 }
 
-async function sendOffer(db, session, socket, groupId, id, slot) {
+async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = false) {
   if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
   const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
   const [previous] = await db('symba_whatsapp_deliveries?' + filter);
@@ -258,7 +259,7 @@ async function sendOffer(db, session, socket, groupId, id, slot) {
 
   const [offer] = await db('symba_offers?' + new URLSearchParams({
     source: 'eq.shopee', external_id: 'eq.' + id, limit: '1',
-    select: 'title,affiliate_url,image_url,observed_at,price,price_max',
+    select: 'title,affiliate_url,image_url,observed_at,price,price_max' + (petCampaign ? ',product_url' : ''),
   }));
   const timestamp = Date.parse(offer?.observed_at);
   const title = String(offer?.title ?? '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 160);
@@ -272,10 +273,11 @@ async function sendOffer(db, session, socket, groupId, id, slot) {
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
   const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
-  const caption = [heading, title, prefix + value, url.href,
+  const photo = await downloadOfferPhoto(offer.image_url);
+  const link = petCampaign ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
+  const caption = [heading, title, prefix + value, link,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
-  const photo = await downloadOfferPhoto(offer.image_url);
   if (slot && !isCurrentSlot(slot)) {
     console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
     return;
@@ -295,21 +297,23 @@ async function sendOffer(db, session, socket, groupId, id, slot) {
     'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
-async function findUnsentOffers(db) {
+async function findUnsentOffers(db, petCampaign = false) {
   const pageSize = 50;
   const query = new URLSearchParams({
     source: 'eq.shopee',
-    select: 'external_id',
+    select: petCampaign ? 'external_id,title' : 'external_id',
     image_url: 'not.is.null',
     observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
-    order: 'observed_at.desc,external_id.asc',
+    order: petCampaign ? 'score.desc.nullslast,observed_at.desc,external_id.asc' : 'observed_at.desc,external_id.asc',
     limit: String(pageSize),
+    ...(petCampaign && { rating: 'gte.4' }),
   });
   const available = [];
   for (let offset = 0; available.length < 3; offset += pageSize) {
     query.set('offset', String(offset));
     const offers = await db('symba_offers?' + query);
-    const ids = offers.map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
+    const ids = offers.filter(offer => !petCampaign || isPetOffer(offer.title))
+      .map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
     if (ids.length) {
       const filter = new URLSearchParams({
         select: 'offer_id',
@@ -333,10 +337,17 @@ async function run() {
   const production = automatic || mode === 'CONFERIR_DESTINO';
   const groupName = production ? deliveryGroupName : required('SYMBA_WHATSAPP_TEST_GROUP');
   let slot;
+  let petCampaign = false;
   if (automatic) {
     slot = required('SYMBA_WHATSAPP_SLOT');
     if (!isCurrentSlot(slot)) {
       console.log('Horário de envio expirado ou inválido. Nenhuma mensagem enviada.');
+      return;
+    }
+    const campaign = petCampaignSlot(slot);
+    petCampaign = campaign.active;
+    if (petCampaign && !campaign.allowed) {
+      console.log('Horário fora da programação do teste pet.');
       return;
     }
   }
@@ -415,21 +426,22 @@ async function run() {
         console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
         return;
       }
-      const ids = await findUnsentOffers(db);
+      const ids = await findUnsentOffers(db, petCampaign);
       for (const id of ids) {
         if (!isCurrentSlot(slot)) {
           console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
           return;
         }
         try {
-          await sendOffer(db, session, socket, group.id, id, slot);
+          await sendOffer(db, session, socket, group.id, id, slot, petCampaign);
           return;
         } catch (error) {
           if (!(error instanceof OfferUnavailable)) throw error;
           console.log('Oferta ignorada: ' + error.message);
         }
       }
-      console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
+      console.log(petCampaign ? 'Nenhuma oferta pet recente com foto e avaliação suficiente.' :
+        'Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
     }
     if (mode === 'CONFERIR' && !session.data.groupId) {

@@ -49,6 +49,8 @@ jobs:
           SYMBA_WHATSAPP_TEST_GROUP: ${{ secrets.SYMBA_WHATSAPP_TEST_GROUP }}
           SYMBA_WHATSAPP_PAIR_PHONE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_PHONE || '' }}
           SYMBA_WHATSAPP_PAIR_CODE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_CODE || '' }}
+          SHOPEE_APP_ID: ${{ inputs.mode == 'AUTOMATICO' && secrets.SHOPEE_APP_ID || '' }}
+          SHOPEE_APP_SECRET: ${{ inputs.mode == 'AUTOMATICO' && secrets.SHOPEE_APP_SECRET || '' }}
           SYMBA_WHATSAPP_MODE: ${{ inputs.mode }}
           SYMBA_WHATSAPP_SLOT: ${{ inputs.scheduled_slot }}
           SYMBA_WHATSAPP_OFFER_ID: ${{ inputs.offer_id }}
