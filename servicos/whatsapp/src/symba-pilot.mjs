@@ -297,7 +297,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = f
     'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
-async function findUnsentOffers(db, petCampaign = false) {
+async function findUnsentOffers(db, petCampaign = false, attempted = new Set()) {
   const pageSize = 50;
   const query = new URLSearchParams({
     source: 'eq.shopee',
@@ -313,7 +313,8 @@ async function findUnsentOffers(db, petCampaign = false) {
     query.set('offset', String(offset));
     const offers = await db('symba_offers?' + query);
     const ids = offers.filter(offer => !petCampaign || isPetOffer(offer.title))
-      .map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
+      .map(offer => String(offer.external_id ?? ''))
+      .filter(id => shopeeOfferId.test(id) && !attempted.has(id));
     if (ids.length) {
       const filter = new URLSearchParams({
         select: 'offer_id',
@@ -426,22 +427,26 @@ async function run() {
         console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
         return;
       }
-      const ids = await findUnsentOffers(db, petCampaign);
-      for (const id of ids) {
-        if (!isCurrentSlot(slot)) {
-          console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
-          return;
+      const attempted = new Set();
+      for (const petOnly of petCampaign ? [true, false] : [false]) {
+        const ids = await findUnsentOffers(db, petOnly, attempted);
+        for (const id of ids) {
+          if (!isCurrentSlot(slot)) {
+            console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
+            return;
+          }
+          try {
+            await sendOffer(db, session, socket, group.id, id, slot, petCampaign);
+            return;
+          } catch (error) {
+            if (!(error instanceof OfferUnavailable)) throw error;
+            attempted.add(id);
+            console.log('Oferta ignorada: ' + error.message);
+          }
         }
-        try {
-          await sendOffer(db, session, socket, group.id, id, slot, petCampaign);
-          return;
-        } catch (error) {
-          if (!(error instanceof OfferUnavailable)) throw error;
-          console.log('Oferta ignorada: ' + error.message);
-        }
+        if (petOnly) console.log('Sem oferta pet elegível para este horário. Buscando no catálogo geral.');
       }
-      console.log(petCampaign ? 'Nenhuma oferta pet recente com foto e avaliação suficiente.' :
-        'Nenhuma oferta recente com foto disponível para um novo envio.');
+      console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
     }
     if (mode === 'CONFERIR' && !session.data.groupId) {
