@@ -40,6 +40,12 @@ jobs:
       - name: Instalar dependências fixadas
         working-directory: servicos/whatsapp
         run: npm ci --omit=dev --no-audit --no-fund
+      - name: Preparar miniatura de link
+        if: inputs.mode == 'AUTOMATICO' || inputs.mode == 'ENVIAR'
+        run: |
+          python3 -m venv /tmp/symba-whatsapp-venv
+          /tmp/symba-whatsapp-venv/bin/pip install 'Pillow==12.1.1'
+          echo "/tmp/symba-whatsapp-venv/bin" >> "$GITHUB_PATH"
       - name: Executar WhatsApp
         working-directory: servicos/whatsapp
         env:
