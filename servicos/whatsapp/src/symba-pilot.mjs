@@ -3,7 +3,7 @@ import makeWASocket, {
   Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
-import { isPetOffer, petCampaignSlot, taggedWhatsAppLink } from '../../../cloud/whatsapp-pet-campaign.mjs';
+import { whatsAppCampaignSlot, taggedWhatsAppLink } from '../../../cloud/whatsapp-campaign.mjs';
 
 class PilotError extends Error {}
 class OfferUnavailable extends PilotError {}
@@ -245,7 +245,7 @@ async function downloadOfferPhoto(value) {
   }
 }
 
-async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = false) {
+async function sendOffer(db, session, socket, groupId, id, slot, campaignActive = false) {
   if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
   const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
   const [previous] = await db('symba_whatsapp_deliveries?' + filter);
@@ -259,7 +259,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = f
 
   const [offer] = await db('symba_offers?' + new URLSearchParams({
     source: 'eq.shopee', external_id: 'eq.' + id, limit: '1',
-    select: 'title,affiliate_url,image_url,observed_at,price,price_max' + (petCampaign ? ',product_url' : ''),
+    select: 'title,affiliate_url,image_url,observed_at,price,price_max' + (campaignActive ? ',product_url' : ''),
   }));
   const timestamp = Date.parse(offer?.observed_at);
   const title = String(offer?.title ?? '').replace(/[\s\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 160);
@@ -274,7 +274,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = f
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
   const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
   const photo = await downloadOfferPhoto(offer.image_url);
-  const link = petCampaign ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
+  const link = campaignActive ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
   const caption = [heading, title, prefix + value, link,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
@@ -297,24 +297,21 @@ async function sendOffer(db, session, socket, groupId, id, slot, petCampaign = f
     'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
-async function findUnsentOffers(db, petCampaign = false, attempted = new Set()) {
+async function findUnsentOffers(db, rankByPerformance = false) {
   const pageSize = 50;
   const query = new URLSearchParams({
     source: 'eq.shopee',
-    select: petCampaign ? 'external_id,title' : 'external_id',
+    select: 'external_id',
     image_url: 'not.is.null',
     observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
-    order: petCampaign ? 'score.desc.nullslast,observed_at.desc,external_id.asc' : 'observed_at.desc,external_id.asc',
+    order: rankByPerformance ? 'score.desc.nullslast,sales.desc.nullslast,external_id.asc' : 'observed_at.desc,external_id.asc',
     limit: String(pageSize),
-    ...(petCampaign && { rating: 'gte.4' }),
   });
   const available = [];
   for (let offset = 0; available.length < 3; offset += pageSize) {
     query.set('offset', String(offset));
     const offers = await db('symba_offers?' + query);
-    const ids = offers.filter(offer => !petCampaign || isPetOffer(offer.title))
-      .map(offer => String(offer.external_id ?? ''))
-      .filter(id => shopeeOfferId.test(id) && !attempted.has(id));
+    const ids = offers.map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
     if (ids.length) {
       const filter = new URLSearchParams({
         select: 'offer_id',
@@ -338,17 +335,17 @@ async function run() {
   const production = automatic || mode === 'CONFERIR_DESTINO';
   const groupName = production ? deliveryGroupName : required('SYMBA_WHATSAPP_TEST_GROUP');
   let slot;
-  let petCampaign = false;
+  let campaignActive = false;
   if (automatic) {
     slot = required('SYMBA_WHATSAPP_SLOT');
     if (!isCurrentSlot(slot)) {
       console.log('Horário de envio expirado ou inválido. Nenhuma mensagem enviada.');
       return;
     }
-    const campaign = petCampaignSlot(slot);
-    petCampaign = campaign.active;
-    if (petCampaign && !campaign.allowed) {
-      console.log('Horário fora da programação do teste pet.');
+    const campaign = whatsAppCampaignSlot(slot);
+    campaignActive = campaign.active;
+    if (campaignActive && !campaign.allowed) {
+      console.log('Horário fora da programação do teste.');
       return;
     }
   }
@@ -427,24 +424,19 @@ async function run() {
         console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
         return;
       }
-      const attempted = new Set();
-      for (const petOnly of petCampaign ? [true, false] : [false]) {
-        const ids = await findUnsentOffers(db, petOnly, attempted);
-        for (const id of ids) {
-          if (!isCurrentSlot(slot)) {
-            console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
-            return;
-          }
-          try {
-            await sendOffer(db, session, socket, group.id, id, slot, petCampaign);
-            return;
-          } catch (error) {
-            if (!(error instanceof OfferUnavailable)) throw error;
-            attempted.add(id);
-            console.log('Oferta ignorada: ' + error.message);
-          }
+      const ids = await findUnsentOffers(db, true);
+      for (const id of ids) {
+        if (!isCurrentSlot(slot)) {
+          console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
+          return;
         }
-        if (petOnly) console.log('Sem oferta pet elegível para este horário. Buscando no catálogo geral.');
+        try {
+          await sendOffer(db, session, socket, group.id, id, slot, campaignActive);
+          return;
+        } catch (error) {
+          if (!(error instanceof OfferUnavailable)) throw error;
+          console.log('Oferta ignorada: ' + error.message);
+        }
       }
       console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
