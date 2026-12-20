@@ -1,4 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import makeWASocket, {
   Browsers, BufferJSON, DisconnectReason, initAuthCreds, proto,
 } from '@whiskeysockets/baileys';
@@ -238,11 +240,21 @@ async function downloadOfferPhoto(value) {
       chunks.push(chunk);
     }
     if (!size) throw new OfferUnavailable('A imagem da oferta está vazia.');
-    return { image: Buffer.concat(chunks, size), mimetype };
+    return Buffer.concat(chunks, size);
   } catch (error) {
     if (error instanceof PilotError) throw error;
     throw new OfferUnavailable('Falha ao carregar a foto da Shopee. Tente novamente ou escolha outra oferta.');
   }
+}
+
+function makeOfferThumbnail(photo) {
+  const script = fileURLToPath(new URL('../../../cloud/whatsapp-thumbnail.py', import.meta.url));
+  const result = spawnSync('python3', [script], { input: photo, timeout: 5000, maxBuffer: 65536 });
+  if (result.error) throw new PilotError('Falha ao executar o gerador de miniaturas.');
+  if (result.status !== 0 || !result.stdout?.length) {
+    throw new OfferUnavailable('Não foi possível preparar a miniatura desta oferta.');
+  }
+  return result.stdout;
 }
 
 async function sendOffer(db, session, socket, groupId, id, slot, campaignActive = false) {
@@ -273,9 +285,9 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
   const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
-  const photo = await downloadOfferPhoto(offer.image_url);
+  const jpegThumbnail = makeOfferThumbnail(await downloadOfferPhoto(offer.image_url));
   const link = campaignActive ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
-  const caption = [heading, title, prefix + value, link,
+  const text = [heading, title, prefix + value, link,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
   if (slot && !isCurrentSlot(slot)) {
@@ -286,15 +298,24 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
     { offer_id: id, ...(slot && { scheduled_slot: slot }) }, 'resolution=ignore-duplicates,return=representation');
   if (!reservation.length) throw new PilotError('A oferta já foi reservada por outra execução.');
   try {
-    const sent = await socket.sendMessage(groupId, { ...photo, caption });
+    const sent = await socket.sendMessage(groupId, {
+      text,
+      linkPreview: {
+        'matched-text': link,
+        'canonical-url': link,
+        title,
+        description: prefix + value + ' na Shopee',
+        jpegThumbnail,
+      },
+    });
     if (!sent?.key?.id) throw new PilotError('ID ausente.');
     await session.flush();
     await db('symba_whatsapp_deliveries?' + filter, 'PATCH', { status: 'submitted' }, 'return=minimal');
   } catch {
     throw new PilotError('Resultado do envio incerto. Confira o grupo. A reserva foi mantida para evitar duplicatas.');
   }
-  console.log(slot ? 'Oferta com foto submetida ao grupo Symba Ofertas.' :
-    'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
+  console.log(slot ? 'Oferta com prévia de link submetida ao grupo Symba Ofertas.' :
+    'Oferta com prévia de link submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
 const technologyTitle = /\b(?:fones?|bluetooth|celulares?|smartwatch(?:es)?|computador(?:es)?|teclados?|mouse|mouses|carregador(?:es)?|tablets?|notebooks?|eletronic[oa]s?|power\s?bank|monitores?|headsets?|webcams?|ssd|roteador(?:es)?)\b/;
