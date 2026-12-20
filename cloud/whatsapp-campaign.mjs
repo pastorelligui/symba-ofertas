@@ -13,6 +13,7 @@ export function whatsAppCampaignSlot(slot) {
   return {
     active: date >= '2026-12-18' && date <= '2026-12-24',
     allowed: campaignHours.has(hour),
+    prioritizeTechnology: hour === '11:22' || hour === '19:52',
   };
 }
 
