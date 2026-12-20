@@ -297,11 +297,13 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
     'Oferta com foto submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
-async function findUnsentOffers(db, rankByPerformance = false) {
+const technologyTitle = /\b(?:fones?|bluetooth|celulares?|smartwatch(?:es)?|computador(?:es)?|teclados?|mouse|mouses|carregador(?:es)?|tablets?|notebooks?|eletronic[oa]s?|power\s?bank|monitores?|headsets?|webcams?|ssd|roteador(?:es)?)\b/;
+
+async function findUnsentOffers(db, rankByPerformance = false, technologyOnly = false, attempted = new Set()) {
   const pageSize = 50;
   const query = new URLSearchParams({
     source: 'eq.shopee',
-    select: 'external_id',
+    select: technologyOnly ? 'external_id,title' : 'external_id',
     image_url: 'not.is.null',
     observed_at: 'gte.' + new Date(Date.now() - 86400000).toISOString(),
     order: rankByPerformance ? 'score.desc.nullslast,sales.desc.nullslast,external_id.asc' : 'observed_at.desc,external_id.asc',
@@ -311,7 +313,9 @@ async function findUnsentOffers(db, rankByPerformance = false) {
   for (let offset = 0; available.length < 3; offset += pageSize) {
     query.set('offset', String(offset));
     const offers = await db('symba_offers?' + query);
-    const ids = offers.map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id));
+    const ids = offers.filter(offer => !technologyOnly || technologyTitle.test(
+      String(offer.title ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, ''),
+    )).map(offer => String(offer.external_id ?? '')).filter(id => shopeeOfferId.test(id) && !attempted.has(id));
     if (ids.length) {
       const filter = new URLSearchParams({
         select: 'offer_id',
@@ -336,6 +340,7 @@ async function run() {
   const groupName = production ? deliveryGroupName : required('SYMBA_WHATSAPP_TEST_GROUP');
   let slot;
   let campaignActive = false;
+  let prioritizeTechnology = false;
   if (automatic) {
     slot = required('SYMBA_WHATSAPP_SLOT');
     if (!isCurrentSlot(slot)) {
@@ -344,6 +349,7 @@ async function run() {
     }
     const campaign = whatsAppCampaignSlot(slot);
     campaignActive = campaign.active;
+    prioritizeTechnology = campaign.prioritizeTechnology;
     if (campaignActive && !campaign.allowed) {
       console.log('Horário fora da programação do teste.');
       return;
@@ -424,19 +430,24 @@ async function run() {
         console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
         return;
       }
-      const ids = await findUnsentOffers(db, true);
-      for (const id of ids) {
-        if (!isCurrentSlot(slot)) {
-          console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
-          return;
+      const attempted = new Set();
+      for (const technologyOnly of prioritizeTechnology ? [true, false] : [false]) {
+        const ids = await findUnsentOffers(db, true, technologyOnly, attempted);
+        for (const id of ids) {
+          if (!isCurrentSlot(slot)) {
+            console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
+            return;
+          }
+          try {
+            await sendOffer(db, session, socket, group.id, id, slot, campaignActive);
+            return;
+          } catch (error) {
+            if (!(error instanceof OfferUnavailable)) throw error;
+            attempted.add(id);
+            console.log('Oferta ignorada: ' + error.message);
+          }
         }
-        try {
-          await sendOffer(db, session, socket, group.id, id, slot, campaignActive);
-          return;
-        } catch (error) {
-          if (!(error instanceof OfferUnavailable)) throw error;
-          console.log('Oferta ignorada: ' + error.message);
-        }
+        if (technologyOnly) console.log('Sem oferta de tecnologia elegível. Buscando no catálogo geral.');
       }
       console.log('Nenhuma oferta recente com foto disponível para um novo envio.');
       return;
