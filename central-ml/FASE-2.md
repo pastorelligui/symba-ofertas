@@ -1,6 +1,6 @@
 # Fase 2 — Threads e WhatsApp (integração preparada, desativada)
 
-Esta branch inclui a Fase 1 e prepara a seleção de importações aprovadas para os canais Threads e WhatsApp. Não faz scraping, não expande links, não gera links de afiliado, não altera cron, não modifica os publicadores de Instagram/Stories/Reels/vitrine. Nenhum envio é realizado até o merge **e** ativação das variáveis específicas. O workflow de publicação só autoriza envio real a partir da main; o de WhatsApp mantém sua restrição à main.
+Esta branch inclui a Fase 1 e prepara a seleção de importações aprovadas para os canais Threads e WhatsApp. Não faz scraping, não expande links, não gera links de afiliado, não altera cron, não modifica os publicadores de Instagram/Stories/Reels/vitrine. Nenhum envio de ML é realizado sem a ativação específica do canal na main. O workflow de publicação só autoriza envio real a partir da main; o de WhatsApp mantém sua restrição à main.
 
 ## 1. Pré-requisitos e migração
 
@@ -24,7 +24,7 @@ A simulação confirma candidatos, não comprova entrega real, propriedade do li
 
 Verifique se a distribuição automatizada é permitida pelo programa de afiliados e por cada canal. Em particular, o WhatsApp existente usa Baileys, não uma API oficial de envio a grupos; não habilite sem confirmar autorização aplicável ao seu caso e consentimento dos membros. Como alternativa, mantenha o flag WhatsApp desligado e use a legenda gerada na central manualmente.
 
-**Bloqueio de release:** os workflows mantêm os dois flags fixos em `false` nesta versão, inclusive na main, para impedir publicação acidental mesmo que existam variáveis de repositório. Após aprovação das regras e de cada canal, um commit separado deverá restaurar a leitura condicional da variável respectiva somente na main. Só então configure Settings > Secrets and variables > Actions > Variables. A variável `SYMBA_ML_THREADS_ENABLED=true` habilita seleção de Mercado Livre no Threads. A variável `SYMBA_ML_WHATSAPP_ENABLED=true` habilita a seleção no grupo existente, dentro do agendamento e das regras de campanha já vigentes. **Desligadas/ausentes por padrão.** Cada flag controla somente ML no canal respectivo. A variável opcional `SYMBA_ML_PREVIEW_ENABLED=true` habilita consulta ML junto ao modo SIMULAR na main.
+**Liberação controlada do Threads:** por decisão do operador, a main pode ler `SYMBA_ML_THREADS_ENABLED=true` em Settings > Secrets and variables > Actions > Variables. Ausente ou `false`, não publica ML. A interpretação da cláusula 1.9 do programa sobre publicação via API oficial da rede social permanece sem confirmação expressa do Mercado Livre; o operador deve avaliar esse risco, usar apenas canais cadastrados e links oficiais intactos, sem tráfego artificial. A legenda identifica o Mercado Livre e a publicidade. **WhatsApp permanece bloqueado em `false` no workflow**, independentemente da variável de repositório, até revisão separada. A variável opcional `SYMBA_ML_PREVIEW_ENABLED=true` habilita consulta ML junto ao modo SIMULAR na main.
 
 A preferência por ML ocorre nas horas locais 02, 06, 10, 14, 18 e 22 (São Paulo), condicionadas aos horários já autorizados de cada canal. WhatsApp mantém a prioridade específica de tecnologia na campanha atual. Não aumenta frequência, não reserva horário novo. Em outros horários, ou quando não há candidato ML válido ou a RPC falha, a seleção Shopee continua. Se o envio já foi reservado ou o resultado é incerto, não reenviar automaticamente. Falha na publicação Threads após reserva pode deixar aquele horário sem postagem, por segurança.
 
@@ -32,7 +32,7 @@ Threads usa a reserva existente `symba_publications(channel,source,external_id)`
 
 ## 4. Desativação
 
-Configure a variável de cada canal como false/remova-a. A próxima execução volta ao fluxo Shopee. Se uma publicação já estiver em andamento, o flag não cancela a execução. Registros de reservas são mantidos; não apagar automaticamente. O SQL de leitura não publica por conta própria.
+Configure `SYMBA_ML_THREADS_ENABLED` como `false` ou remova-a. A próxima execução volta ao fluxo Shopee. O WhatsApp ML já permanece desativado. Se uma publicação já estiver em andamento, o flag não cancela a execução. Registros de reservas são mantidos; não apagar automaticamente. O SQL de leitura não publica por conta própria.
 
 ## Testes locais
 ```sh
