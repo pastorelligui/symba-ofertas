@@ -57,7 +57,7 @@ jobs:
           SYMBA_WHATSAPP_PAIR_CODE: ${{ inputs.mode == 'PAREAR' && secrets.SYMBA_WHATSAPP_PAIR_CODE || '' }}
           SHOPEE_APP_ID: ${{ inputs.mode == 'AUTOMATICO' && secrets.SHOPEE_APP_ID || '' }}
           SHOPEE_APP_SECRET: ${{ inputs.mode == 'AUTOMATICO' && secrets.SHOPEE_APP_SECRET || '' }}
-          SYMBA_ML_WHATSAPP_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_ML_WHATSAPP_ENABLED == 'true' }}
+          SYMBA_ML_WHATSAPP_ENABLED: 'false' # Bloqueio de release: ativação requer revisão separada.
           SYMBA_WHATSAPP_MODE: ${{ inputs.mode }}
           SYMBA_WHATSAPP_SLOT: ${{ inputs.scheduled_slot }}
           SYMBA_WHATSAPP_OFFER_ID: ${{ inputs.offer_id }}
