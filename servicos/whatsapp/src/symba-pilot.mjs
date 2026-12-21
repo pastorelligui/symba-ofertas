@@ -287,7 +287,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
   }
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
-  const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
+  const heading = ml ? 'Achadinho Symba 🛍️ | Mercado Livre' : slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
   const jpegThumbnail = makeOfferThumbnail(await downloadOfferPhoto(offer.image_url,ml?'mercadolivre':'shopee'));
   const link = ml?mlWhatsAppLink(mlRow):campaignActive ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
   const text = [heading, title, prefix + value, link,
@@ -318,7 +318,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
   } catch {
     throw new PilotError('Resultado do envio incerto. Confira o grupo. A reserva foi mantida para evitar duplicatas.');
   }
-  console.log(slot ? 'Oferta com prévia de link submetida ao grupo Symba Ofertas.' :
+  console.log(ml ? 'Oferta Mercado Livre com prévia de link submetida ao grupo Symba Ofertas.' : slot ? 'Oferta com prévia de link submetida ao grupo Symba Ofertas.' :
     'Oferta com prévia de link submetida ao WhatsApp. Confirme a chegada da mensagem no grupo de teste.');
 }
 
