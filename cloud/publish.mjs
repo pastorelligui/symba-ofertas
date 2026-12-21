@@ -1,5 +1,6 @@
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {getApprovedML,asPublication,preferMercadoLivre,eligibleML} from './ml-approved.mjs';
 const env=process.env;
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
 const base=new URL(required('SUPABASE_URL'));
@@ -80,6 +81,7 @@ async function publish(channel,o,mark){
  await new Promise(r=>setTimeout(r,5000));
  }
  if(!ready)throw Error('Container nao ficou pronto');
+ if(o.source==='mercadolivre'&&!eligibleML(o,'threads'))throw Error('Oferta ML expirou antes da publicação');
  await mark('uncertain');
  const post=await call(id+(ig?'/media_publish':'/threads_publish'),{creation_id:String(container.id)});
  if(!/^\d+$/.test(String(post.id)))throw Error('Publicacao sem ID');
@@ -112,7 +114,14 @@ async function run(){
  const byId=new Map(offers.map(o=>[o.external_id,o]));
  candidates=recent.map(r=>byId.get(r.external_id)).filter(Boolean);
  }
- const o=candidates.find(x=>!seen.has(x.external_id));
+ let o;
+ if(channel==='threads'&&env.SYMBA_ML_THREADS_ENABLED==='true'&&preferMercadoLivre()){
+  try{
+   const ml=await getApprovedML(db,'threads');
+   if(ml.length)o=asPublication(ml[0]);
+  }catch(e){console.log('Não foi possível consultar fila ML. Mantendo Shopee.');}
+ }
+ o??=candidates.find(x=>!seen.has(x.external_id));
  if(!o){console.log(channel+': sem oferta nova elegivel');continue}
  if(!await db('rpc/symba_reserve_publication','POST',{p_channel:channel,p_source:o.source,p_external_id:o.external_id})){console.log(channel+': limite, horario ou duplicidade');continue}
  let uncertain=false;
@@ -126,3 +135,4 @@ async function run(){
  if(errors)process.exitCode=1;
 }
 run().catch(e=>{console.error(e.message);process.exitCode=1});
+

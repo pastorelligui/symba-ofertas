@@ -6,6 +6,7 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import { whatsAppCampaignSlot, taggedWhatsAppLink } from '../../../cloud/whatsapp-campaign.mjs';
+import {getApprovedML,eligibleML,preferMercadoLivre,mlDeliveryId,mlWhatsAppLink} from '../../../cloud/ml-approved.mjs';
 
 class PilotError extends Error {}
 class OfferUnavailable extends PilotError {}
@@ -215,11 +216,11 @@ async function connect(session, pairing) {
   }
 }
 
-async function downloadOfferPhoto(value) {
+async function downloadOfferPhoto(value,source='shopee') {
   const url = URL.canParse(value) ? new URL(value) : null;
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
-      !/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/i.test(url.hostname)) {
-    throw new OfferUnavailable('A oferta não tem uma URL de imagem válida da Shopee. Escolha outra oferta.');
+      !(source==='mercadolivre'?/(^|\.)mlstatic\.com$/i.test(url.hostname):/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/i.test(url.hostname))) {
+    throw new OfferUnavailable('A oferta não tem uma URL de imagem válida para a origem. Escolha outra oferta.');
   }
 
   const maxBytes = 8 * 1024 * 1024;
@@ -243,7 +244,7 @@ async function downloadOfferPhoto(value) {
     return Buffer.concat(chunks, size);
   } catch (error) {
     if (error instanceof PilotError) throw error;
-    throw new OfferUnavailable('Falha ao carregar a foto da Shopee. Tente novamente ou escolha outra oferta.');
+    throw new OfferUnavailable('Falha ao carregar a foto da oferta. Tente novamente ou escolha outra oferta.');
   }
 }
 
@@ -257,8 +258,10 @@ function makeOfferThumbnail(photo) {
   return result.stdout;
 }
 
-async function sendOffer(db, session, socket, groupId, id, slot, campaignActive = false) {
-  if (!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
+async function sendOffer(db, session, socket, groupId, id, slot, campaignActive = false, mlRow=null) {
+  const ml=mlRow!==null;
+  if(ml && (!slot||id!==mlDeliveryId(mlRow.id)||!eligibleML(mlRow,'whatsapp')))throw new OfferUnavailable('Oferta ML inválida ou expirada.');
+  if (!ml&&!shopeeOfferId.test(id)) throw new PilotError('Informe o ID externo da oferta Shopee no formato loja:produto.');
   const filter = new URLSearchParams({ offer_id: 'eq.' + id, select: 'status' });
   const [previous] = await db('symba_whatsapp_deliveries?' + filter);
   if (previous) {
@@ -269,7 +272,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
     throw new PilotError('Envio anterior incerto. Confira o grupo antes de qualquer reenvio.');
   }
 
-  const [offer] = await db('symba_offers?' + new URLSearchParams({
+  const [offer] = ml?[{...mlRow,observed_at:mlRow.checked_at}]:await db('symba_offers?' + new URLSearchParams({
     source: 'eq.shopee', external_id: 'eq.' + id, limit: '1',
     select: 'title,affiliate_url,image_url,observed_at,price,price_max' + (campaignActive ? ',product_url' : ''),
   }));
@@ -279,14 +282,14 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
   const url = URL.canParse(offer?.affiliate_url) ? new URL(offer.affiliate_url) : null;
   if (!(timestamp >= Date.now() - 86400000 && timestamp <= Date.now() + 60000) ||
       !title || !Number.isFinite(price) || price <= 0 || !url ||
-      url.origin !== 'https://s.shopee.com.br' || url.username || url.password || url.href.length > 230) {
+      (!ml&&url.origin !== 'https://s.shopee.com.br') || url.username || url.password || url.href.length > 230) {
     throw new OfferUnavailable('Oferta inválida ou fora das últimas 24 horas.');
   }
   const value = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(price);
   const prefix = Number(offer.price_max) > price ? 'A partir de ' : '';
   const heading = slot ? 'Achadinho Symba 🛍️' : '🧪 Piloto Symba Ofertas';
-  const jpegThumbnail = makeOfferThumbnail(await downloadOfferPhoto(offer.image_url));
-  const link = campaignActive ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
+  const jpegThumbnail = makeOfferThumbnail(await downloadOfferPhoto(offer.image_url,ml?'mercadolivre':'shopee'));
+  const link = ml?mlWhatsAppLink(mlRow):campaignActive ? await taggedWhatsAppLink(offer.product_url, url.href) : url.href;
   const text = [heading, title, prefix + value, link,
     'Publicidade. Posso receber comissão. Preço e disponibilidade podem mudar.'].join('\n');
 
@@ -294,6 +297,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
     console.log('Horário de envio expirado. Nenhuma mensagem enviada.');
     return;
   }
+  if(ml&&!eligibleML(mlRow,'whatsapp'))throw new OfferUnavailable('Oferta ML expirou antes da reserva.');
   const reservation = await db('symba_whatsapp_deliveries?on_conflict=offer_id', 'POST',
     { offer_id: id, ...(slot && { scheduled_slot: slot }) }, 'resolution=ignore-duplicates,return=representation');
   if (!reservation.length) throw new PilotError('A oferta já foi reservada por outra execução.');
@@ -304,7 +308,7 @@ async function sendOffer(db, session, socket, groupId, id, slot, campaignActive 
         'matched-text': link,
         'canonical-url': link,
         title,
-        description: prefix + value + ' na Shopee',
+        description: prefix + value + (ml?' no Mercado Livre':' na Shopee'),
         jpegThumbnail,
       },
     });
@@ -451,6 +455,16 @@ async function run() {
         console.log('Grupo Symba Ofertas confirmado para o agendamento. Nenhuma mensagem enviada.');
         return;
       }
+      // O grupo e o slot continuam compartilhados, nunca criar um envio adicional.
+      if(process.env.SYMBA_ML_WHATSAPP_ENABLED==='true'&&!prioritizeTechnology&&preferMercadoLivre(Date.parse(slot))){
+        let mlRows=[];
+        try{mlRows=await getApprovedML(db,'whatsapp');}catch{console.log('Fila ML indisponível; mantendo Shopee.');}
+        for(const row of mlRows.slice(0,3)){
+          if(!isCurrentSlot(slot))return;
+          try{await sendOffer(db,session,socket,group.id,mlDeliveryId(row.id),slot,false,row);return;}
+          catch(e){if(!(e instanceof OfferUnavailable))throw e;console.log('Oferta ML não elegível; buscando outra.');}
+        }
+      }
       const attempted = new Set();
       for (const technologyOnly of prioritizeTechnology ? [true, false] : [false]) {
         const ids = await findUnsentOffers(db, true, technologyOnly, attempted);
@@ -497,3 +511,4 @@ run().catch(error => {
   console.error('Piloto WhatsApp: ' + (error instanceof PilotError ? error.message : 'falha ao executar (' + safeErrorDetails(error) + ').'));
   process.exitCode = 1;
 });
+
