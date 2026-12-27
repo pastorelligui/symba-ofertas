@@ -1,7 +1,7 @@
-import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {createCreativeCaptioner,offerPrice as price,offerTitle as title,standardSocialCaption as caption} from './creative-caption.mjs';
+import {createCreativeCaptioner,standardSocialCaption as caption} from './creative-caption.mjs';
 import {getApprovedML,asPublication,preferMercadoLivre,eligibleML} from './ml-approved.mjs';
+import {artHeadline,renderOfferArt} from './offer-art.mjs';
 const creativeCaption=createCreativeCaptioner();
 const env=process.env;
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
@@ -22,14 +22,13 @@ function valid(o){
  let u,a;try{u=new URL(o.image_url);a=new URL(o.affiliate_url)}catch{return false}
  return o.source==='shopee'&&String(o.title||'').trim()&&u.protocol==='https:'&&!u.username&&!u.password&&/(^|\.)susercontent\.com$|(^|\.)shopee\.com\.br$|(^|\.)shopeemobile\.com$/i.test(u.hostname)&&a.protocol==='https:'&&a.hostname==='s.shopee.com.br'&&!a.username&&!a.password&&a.href.length<230&&Number(o.price)>0&&Number.isFinite(Number(o.price))&&Number(o.sales)>0&&o.score!=null&&Number.isFinite(Number(o.score))&&Date.parse(o.observed_at)>=Date.now()-86400000&&Date.parse(o.observed_at)<=Date.now()+60000;
 }
-async function art(o,story=false){
+async function art(o,story=false,headline=null){
  const r=await request(o.image_url,{},'Imagem');
  if(!r.headers.get('content-type')?.startsWith('image/'))throw Error('Imagem invalida');
  const chunks=[];let size=0;for await(const c of r.body){size+=c.length;if(size>10000000){throw Error('Imagem grande demais')}chunks.push(c)}
- const result=spawnSync('python3',['cloud/publish-art.py',JSON.stringify({title:title(o),price:price(o),story})],{input:Buffer.concat(chunks),maxBuffer:3000000,timeout:20000});
- if(result.status!==0||!result.stdout?.length)throw Error('Falha ao gerar arte');
+ const image=renderOfferArt(Buffer.concat(chunks),o,{story,headline});
  const path='symba-publications/'+randomUUID()+'.jpg';
- await request(new URL('/storage/v1/object/'+path,base),{method:'POST',headers:{...headers,'Content-Type':'image/jpeg','x-upsert':'false'},body:result.stdout},'Storage');
+ await request(new URL('/storage/v1/object/'+path,base),{method:'POST',headers:{...headers,'Content-Type':'image/jpeg','x-upsert':'false'},body:image},'Storage');
  return new URL('/storage/v1/object/public/'+path,base).href;
 }
 function api(channel,token){
@@ -64,8 +63,16 @@ async function publish(channel,o,mark){
  const call=api(channel,token);
  const account=await call(id+'?fields=id,username');
  if(account.username?.toLowerCase()!=='symbagifts'||(ig&&String(account.id)!==id))throw Error('Conta inesperada');
- const image_url=await art(o,story);
- const text=story?undefined:await creativeCaption(o,channel,caption(o,channel));
+ let image_url,text;
+ if(!story&&env.SYMBA_CREATIVE_ART_ENABLED==='true'){
+  const standard=caption(o,channel);
+  text=await creativeCaption(o,channel,standard);
+  image_url=await art(o,story,artHeadline(channel,standard,text));
+ }else{
+  // Preserve the original sequence when the separate art flag is off.
+  image_url=await art(o,story);
+  text=story?undefined:await creativeCaption(o,channel,caption(o,channel));
+ }
  const container=await call(id+(ig?'/media':'/threads'),ig?(story?{image_url,media_type:'STORIES'}:{image_url,caption:text}):{image_url,text,media_type:'IMAGE'});
  if(!/^\d+$/.test(String(container.id)))throw Error('Container sem ID');
  let ready=false;

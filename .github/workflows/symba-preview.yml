@@ -20,9 +20,16 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Preparar arte para prévia criativa
+        if: ${{ inputs.creative }}
+        run: |
+          python3 -m venv /tmp/symba-preview-venv
+          /tmp/symba-preview-venv/bin/pip install 'Pillow==12.1.1'
+          echo "/tmp/symba-preview-venv/bin" >> "$GITHUB_PATH"
       - name: Gerar previas
         env:
           SYMBA_CREATIVE_AI_ENABLED: ${{ inputs.creative }}
+          SYMBA_CREATIVE_ART_ENABLED: ${{ inputs.creative }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
           SYMBA_CREATIVE_AI_TIMEOUT_MS: ${{ vars.SYMBA_CREATIVE_AI_TIMEOUT_MS }}
