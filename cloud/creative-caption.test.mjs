@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCreativeCaptioner, DEFAULT_NVIDIA_MODEL, standardSocialCaption, standardXCaption, inspectHook, validHook, xLength} from './creative-caption.mjs';
+import {createCreativeCaptioner, DEFAULT_NVIDIA_MODEL, DEFAULT_GEMINI_MODEL, standardSocialCaption, standardXCaption, inspectHook, validHook, xLength} from './creative-caption.mjs';
 import {captions, previewCaptions, previewSummary} from './preview.mjs';
+import {artHeadline} from './offer-art.mjs';
 
 const offer={source:'shopee',external_id:'123',title:'Cafeteira  Elétrica',price:89.9,price_max:99.9,affiliate_url:'https://s.shopee.com.br/exemplo',image_url:'https://example.com/photo.jpg'};
 const HOOK='Essa cafeteira não conta piada, mas ajuda a aguentar as minhas! ☕';
@@ -210,4 +211,187 @@ test('existing valid cache still works after circuit breaker opens, without more
  assert.equal(await creative(offer,'instagram',standardSocialCaption(offer,'instagram')),HOOK+'\n'+standardSocialCaption(offer,'instagram'));
  assert.equal(await creative({...offer,external_id:'third'},'threads',original),original);
  assert.equal(calls,2);
+});
+
+const NVIDIA='https://integrate.api.nvidia.com/v1/chat/completions';
+const GEMINI='https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent';
+const GHOOK='O café tá quente e as minhas piadas continuam frias!';
+const multi={...env,SYMBA_CREATIVE_GEMINI_ENABLED:'true',GEMINI_API_KEY:'fake-gemini-key'};
+const fail=(status=429)=>({ok:false,status});
+const gsuccess=(text=GHOOK,finishReason='STOP',parts=[{text}])=>({
+ ok:true,status:200,json:async()=>({candidates:[{finishReason,content:{role:'model',parts}}]})
+});
+function multiFixture({settings=multi,nvidia=()=>fail(),gemini=()=>gsuccess(),timeoutMs}={}){
+ const calls=[],logs=[],unexpected=[];
+ const creative=make(async(url,opts)=>{
+   calls.push({url,opts});
+   if(url===NVIDIA)return nvidia(opts);
+   if(url===GEMINI)return gemini(opts);
+   unexpected.push(url);throw Error('Unexpected endpoint');
+ },{env:settings,logger:s=>logs.push(s),timeoutMs});
+ return {creative,calls,logs,unexpected};
+}
+test('Multi-IA does not contact Gemini when NVIDIA returns a valid opening',async()=>{
+ const f=multiFixture({nvidia:()=>success()});
+ assert.equal(await f.creative(offer,'threads',original),HOOK+'\n'+original);
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA]);assert.deepEqual(f.unexpected,[]);
+ assert.ok(f.logs.some(s=>s.includes('abertura aprovada (NVIDIA)')));
+});
+test('NVIDIA 429 falls through to Gemini; valid hook is reused in all captions and feed art',async()=>{
+ const f=multiFixture(),p=await previewCaptions(offer,f.creative);
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI]);
+ assert.deepEqual(f.unexpected,[]);
+ for(const channel of Object.keys(p.standard))assert.equal(p.creative[channel],GHOOK+'\n'+p.standard[channel]);
+ for(const channel of ['instagram','threads'])assert.equal(artHeadline(channel,p.standard[channel],p.creative[channel],true),GHOOK);
+ assert.equal(f.calls.length,2);
+ const nv=f.calls[0],g=f.calls[1];
+ assert.equal(nv.opts.headers.Authorization,'Bearer fake-key');
+ assert.equal(nv.opts.headers['x-goog-api-key'],undefined);
+ assert.equal(g.opts.headers['x-goog-api-key'],'fake-gemini-key');
+ assert.equal(g.opts.headers.Authorization,undefined);
+ assert.equal(g.opts.method,'POST');assert.equal(g.opts.redirect,'error');assert.ok(g.opts.signal instanceof AbortSignal);
+ assert.equal(DEFAULT_GEMINI_MODEL,'gemini-3.5-flash-lite');assert.equal(g.url,GEMINI);
+ const body=JSON.parse(g.opts.body);
+ assert.equal(body.systemInstruction.parts[0].text,JSON.parse(nv.opts.body).messages[0].content);
+ assert.deepEqual(JSON.parse(body.contents[0].parts[0].text),{produto:'Cafeteira Elétrica'});
+ assert.equal(body.generationConfig.candidateCount,1);
+ assert.equal(body.generationConfig.maxOutputTokens,192);
+ assert.deepEqual(body.generationConfig.thinkingConfig,{thinkingLevel:'MINIMAL',includeThoughts:false});
+ assert.equal(body.generationConfig.responseMimeType,'text/plain');
+ assert.equal(body.tools,undefined);
+ for(const privateText of [offer.affiliate_url,offer.image_url,'fake-key','fake-gemini-key','89.9','99.9','"123"'])assert.ok(!g.opts.body.includes(privateText),privateText);
+ assert.ok(f.logs.some(s=>s.includes('HTTP 429')));assert.ok(f.logs.some(s=>s.includes('abertura aprovada (Gemini)')));
+ for(const s of [GHOOK,offer.title,offer.affiliate_url,'fake-key','fake-gemini-key'])assert.ok(!f.logs.join('\n').includes(s));
+});
+test('Gemini is opt-in; no global creative flag or unsupported channels means no provider calls',async()=>{
+ for(const settings of [{...multi,SYMBA_CREATIVE_AI_ENABLED:'false'},{...multi,SYMBA_CREATIVE_AI_ENABLED:undefined}]){
+  const f=multiFixture({settings});assert.equal(await f.creative(offer,'threads',original),original);assert.equal(f.calls.length,0);
+ }
+ const optional=multiFixture({settings:{...multi,SYMBA_CREATIVE_GEMINI_ENABLED:'false'}});
+ assert.equal(await optional.creative(offer,'threads',original),original);assert.deepEqual(optional.calls.map(c=>c.url),[NVIDIA]);
+ const absent=multiFixture({settings:{...env,GEMINI_API_KEY:'fake-gemini-key'}});
+ assert.equal(await absent.creative(offer,'threads',original),original);assert.deepEqual(absent.calls.map(c=>c.url),[NVIDIA]);
+ const f=multiFixture();
+ for(const c of ['instagram_story','facebook','whatsapp','reels','tiktok'])assert.equal(await f.creative(offer,c,original),original);
+ assert.equal(f.calls.length,0);
+});
+test('Gemini can be tested without NVIDIA key; missing or invalid NVIDIA config never calls NVIDIA',async()=>{
+ for(const settings of [{...multi,NVIDIA_API_KEY:''},{...multi,NVIDIA_MODEL:'non-nemotron/model'}]){
+  const f=multiFixture({settings});
+  assert.equal(await f.creative(offer,'threads',original),GHOOK+'\n'+original);assert.deepEqual(f.calls.map(c=>c.url),[GEMINI]);
+ }
+ const f=multiFixture({settings:{...multi,GEMINI_API_KEY:''}});
+ assert.equal(await f.creative(offer,'threads',original),original);assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA]);
+});
+test('NVIDIA errors, invalid jokes and truncated output can all fall through',async()=>{
+ const replies=[
+  ()=>fail(401),()=>fail(500),()=>{throw Error('PRIVATE_PROVIDER_ERROR')},
+  ()=>({ok:true,status:200,json:async()=>{throw Error('PRIVATE_JSON_ERROR')}}),
+  ()=>success('Clique aqui com frete grátis!'),()=>success(''),()=>success(HOOK,'length'),
+  ()=>({ok:true,status:200,json:async()=>({})})
+ ];
+ for(const nvidia of replies){
+  const f=multiFixture({nvidia});
+  assert.equal(await f.creative(offer,'threads',original),GHOOK+'\n'+original);
+  assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI]);
+  assert.ok(!f.logs.join('\n').includes('PRIVATE_'));
+ }
+});
+test('timeouts abort both providers independently, including response body; exact standard survives',async()=>{
+ for(const nvidia of [()=>new Promise(()=>{}),()=>({ok:true,status:200,json:()=>new Promise(()=>{})})]){
+  const f=multiFixture({nvidia,gemini:()=>({ok:true,status:200,json:()=>new Promise(()=>{})}),timeoutMs:15});
+  assert.equal(await f.creative(offer,'threads',original),original);
+  assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI]);assert.ok(f.calls.every(c=>c.opts.signal.aborted));
+  assert.ok(f.logs.some(s=>s.includes('NVIDIA indisponível: tempo limite')));
+  assert.ok(f.logs.some(s=>s.includes('Gemini indisponível: tempo limite')));
+  assert.equal(await f.creative({...offer,external_id:'second'},'threads',original),original);assert.equal(f.calls.length,2);
+ }
+ const good=multiFixture({nvidia:()=>new Promise(()=>{}),timeoutMs:15});
+ assert.equal(await good.creative(offer,'threads',original),GHOOK+'\n'+original);
+ assert.ok(good.calls[0].opts.signal.aborted);assert.equal(good.calls[1].opts.signal.aborted,false);
+});
+test('Gemini refuses blocked, malformed, truncated, unsafe or non-text results',async()=>{
+ const failures=[
+  gsuccess(GHOOK,'MAX_TOKENS'),gsuccess(GHOOK,'SAFETY'),gsuccess(GHOOK,'UNKNOWN_PRIVATE_REASON'),
+  gsuccess('Só hoje com frete grátis!'),gsuccess(''),gsuccess('Piadinha de café sem graça!\nSegunda linha'),
+  gsuccess(GHOOK,'STOP',[{text:GHOOK},{text:' R$ 99'}]),gsuccess(GHOOK,'STOP',[{functionCall:{name:'unknown'}}]),
+  gsuccess(GHOOK,'STOP',[{text:GHOOK,functionCall:{name:'unknown'}}]),
+  gsuccess(GHOOK,'STOP',[{thought:true,text:'INTERNAL_PRIVATE_THOUGHT'}]),
+  {ok:true,status:200,json:async()=>({candidates:[]})},
+  {ok:true,status:200,json:async()=>({candidates:[{finishReason:'STOP',content:{parts:[{text:GHOOK}]}},{finishReason:'STOP'}]})},
+  {ok:true,status:200,json:async()=>({promptFeedback:{blockReason:'SAFETY'},candidates:[{finishReason:'STOP',content:{parts:[{text:GHOOK}]}}]})},
+  {ok:true,status:200,json:async()=>({candidates:[{finishReason:'STOP',safetyRatings:[{blocked:true}],content:{parts:[{text:GHOOK}]}}]})},
+  fail(429),fail(401),fail(500),
+  {ok:true,status:200,json:async()=>{throw Error('PRIVATE_GEMINI_BODY')}}
+ ];
+ for(const reply of failures){
+  const f=multiFixture({gemini:()=>reply});
+  assert.equal(await f.creative(offer,'threads',original),original);
+  assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI]);
+  assert.ok(!f.logs.join('\n').includes('PRIVATE_'));
+ }
+});
+test('Gemini reads the entire visible text, never thoughts, and strips only safe outer wrappers',async()=>{
+ const f=multiFixture({gemini:()=>gsuccess(null,'STOP',[
+  {thought:true,text:'PRIVATE_REASONING_DO_NOT_USE'},
+  {text:'“'+GHOOK.slice(0,16)},
+  {text:GHOOK.slice(16)+'”',thoughtSignature:'opaque-private-signature'},
+ ])});
+ assert.equal(await f.creative(offer,'threads',original),GHOOK+'\n'+original);
+ const logs=f.logs.join('\n');assert.ok(!logs.includes('PRIVATE_REASONING_DO_NOT_USE')&&!logs.includes('opaque-private-signature'));
+});
+test('per-provider breaker keeps Gemini available for new offers after NVIDIA fails',async()=>{
+ const f=multiFixture();
+ assert.equal(await f.creative(offer,'threads',original),GHOOK+'\n'+original);
+ assert.equal(await f.creative({...offer,external_id:'new'},'threads',original),GHOOK+'\n'+original);
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI,GEMINI]);
+});
+test('Gemini circuit does not suppress healthy NVIDIA requests',async()=>{
+ let nv=0;
+ const f=multiFixture({nvidia:()=>++nv===1?success('Cupom de desconto hoje!'):success(),gemini:()=>fail(429)});
+ assert.equal(await f.creative(offer,'threads',original),original);
+ assert.equal(await f.creative({...offer,external_id:'new'},'threads',original),HOOK+'\n'+original);
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI,NVIDIA]);
+});
+test('shared request limit counts failures and fallbacks, not only successful jokes',async()=>{
+ const zero=multiFixture({settings:{...multi,SYMBA_CREATIVE_AI_MAX_CALLS:'0'}});
+ assert.equal(await zero.creative(offer,'threads',original),original);assert.equal(zero.calls.length,0);
+ const one=multiFixture({settings:{...multi,SYMBA_CREATIVE_AI_MAX_CALLS:'1'}});
+ assert.equal(await one.creative(offer,'threads',original),original);assert.deepEqual(one.calls.map(c=>c.url),[NVIDIA]);
+ const five=multiFixture({nvidia:()=>success('Cupom de desconto hoje!')});
+ for(let i=0;i<5;i++){
+  const x=await five.creative({...offer,external_id:String(i)},'threads',original);
+  assert.equal(x,i<2?GHOOK+'\n'+original:original);
+ }
+ assert.deepEqual(five.calls.map(c=>c.url),[NVIDIA,GEMINI,NVIDIA,GEMINI,NVIDIA]);
+ const ten=multiFixture({settings:{...multi,SYMBA_CREATIVE_AI_MAX_CALLS:'999'},nvidia:()=>success('Cupom de desconto hoje!')});
+ for(let i=0;i<8;i++)await ten.creative({...offer,external_id:String(i)},'threads',original);
+ assert.equal(ten.calls.length,10);
+});
+test('simultaneous requests for same offer share one cascade and preserve cache after outages',async()=>{
+ const f=multiFixture();
+ const result=await Promise.all([
+  f.creative(offer,'threads',original),
+  f.creative(offer,'instagram',standardSocialCaption(offer,'instagram')),
+  f.creative(offer,'x',standardXCaption(offer)),
+ ]);
+ assert.equal(result[0],GHOOK+'\n'+original);
+ assert.equal(result[1],GHOOK+'\n'+standardSocialCaption(offer,'instagram'));
+ assert.equal(result[2],GHOOK+'\n'+standardXCaption(offer));
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA,GEMINI]);
+});
+test('Gemini sees sanitized title only and cannot alter approved Mercado Livre link',async()=>{
+ const ml={...offer,source:'mercadolivre',title:'Cafeteira https://meli.la/secret www.example.com elétrica',affiliate_url:'https://meli.la/EXATO'};
+ const f=multiFixture(),standard=standardSocialCaption(ml,'threads');
+ assert.equal(await f.creative(ml,'threads',standard),GHOOK+'\n'+standard);
+ const g=f.calls.find(c=>c.url===GEMINI),body=JSON.parse(g.opts.body);
+ assert.deepEqual(JSON.parse(body.contents[0].parts[0].text),{produto:'Cafeteira elétrica'});
+ assert.ok(!g.opts.body.includes(ml.affiliate_url)&&!g.opts.body.includes('meli.la/secret'));
+});
+test('channel length never truncates standard or starts unnecessary second provider request',async()=>{
+ const long={...offer,title:'Fone '.repeat(35),affiliate_url:'https://s.shopee.com.br/'+'a'.repeat(150)};
+ const f=multiFixture({nvidia:()=>success()}),base=standardSocialCaption(long,'threads');
+ assert.equal(await f.creative(long,'threads',base),base);
+ assert.equal(artHeadline('threads',base,base,true),null);
+ assert.deepEqual(f.calls.map(c=>c.url),[NVIDIA]);
 });

@@ -1,6 +1,8 @@
 // Tio Symba: only an optional opening line. All commercial facts remain in code.
-const ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const NVIDIA_ENDPOINT = 'https://integrate.api.nvidia.com/v1/chat/completions';
 export const DEFAULT_NVIDIA_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/'+DEFAULT_GEMINI_MODEL+':generateContent';
 const CHANNELS = new Set(['instagram', 'threads', 'x']);
 const MAX_HOOK = 82;
 
@@ -90,19 +92,73 @@ function configInt(value, fallback, min, max) {
   return Number.isSafeInteger(n)?Math.max(min,Math.min(n,max)):fallback;
 }
 
-/** One instance per job. Cache and budget are intentionally in-memory, not global/daily. */
+// Both providers produce only the opening. No model gets the standard caption,
+// prices, affiliate URL, image, identifiers or another provider's output.
+const rejected=reason=>({hook:null,reason});
+function nvidiaHook(result) {
+  const choice=result?.choices?.[0];
+  if (!choice) return rejected('resposta sem escolha');
+  if (choice.finish_reason==='length') return rejected('resposta truncada pelo limite de tokens');
+  if (choice.finish_reason!=='stop') return rejected('resposta sem conclusão válida');
+  return inspectHook(choice.message?.content);
+}
+function geminiHook(result) {
+  const feedback=result?.promptFeedback?.blockReason;
+  if (feedback&&feedback!=='BLOCK_REASON_UNSPECIFIED') return rejected('resposta bloqueada');
+  const candidates=result?.candidates;
+  if (!Array.isArray(candidates)||candidates.length!==1) return rejected('resposta sem escolha única');
+  const candidate=candidates[0];
+  if (candidate?.finishReason==='MAX_TOKENS') return rejected('resposta truncada pelo limite de tokens');
+  if (candidate?.finishReason!=='STOP') return rejected('resposta sem conclusão válida');
+  if (Array.isArray(candidate.safetyRatings)&&candidate.safetyRatings.some(r=>r?.blocked===true)) return rejected('resposta bloqueada');
+  const content=candidate.content;
+  if (!content||!Array.isArray(content.parts)||(content.role!==undefined&&content.role!=='model')) return rejected('conteúdo ausente ou não textual');
+  // Never forward thought text or tool/function output. Join every visible
+  // text part exactly as returned, then validate the entire opening.
+  const parts=content.parts.filter(part=>part?.thought!==true);
+  if (!parts.length||parts.some(part=>typeof part?.text!=='string'||Object.keys(part).some(k=>!['text','thought','thoughtSignature','partMetadata'].includes(k)))) {
+    return rejected('conteúdo ausente ou não textual');
+  }
+  return inspectHook(parts.map(part=>part.text).join(''));
+}
+
+/** One instance per job. Shared request budget and cache are in-memory. */
 export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.fetch, logger=console.warn, timeoutMs}={}) {
   const enabled=env.SYMBA_CREATIVE_AI_ENABLED==='true';
   const key=env.NVIDIA_API_KEY?.trim();
   const model=env.NVIDIA_MODEL?.trim()||DEFAULT_NVIDIA_MODEL;
+  const geminiEnabled=env.SYMBA_CREATIVE_GEMINI_ENABLED==='true';
+  const geminiKey=env.GEMINI_API_KEY?.trim();
   const limit=configInt(env.SYMBA_CREATIVE_AI_MAX_CALLS,5,0,10);
   const timeout=timeoutMs??configInt(env.SYMBA_CREATIVE_AI_TIMEOUT_MS,6000,1000,10000);
   const cache=new Map();
-  let used=0, unavailable=false;
+  let used=0;
+  const providers=[{
+    name:'NVIDIA',endpoint:NVIDIA_ENDPOINT,unavailable:false,
+    issue:!key?'chave ausente':!/^nvidia\/[a-z0-9._-]*nemotron[a-z0-9._-]*$/i.test(model)?'modelo inválido':null,
+    headers:{Authorization:'Bearer '+key},
+    body:name=>({model,stream:false,max_tokens:192,temperature:0.7,top_p:0.95,
+      chat_template_kwargs:{enable_thinking:false},
+      messages:[{role:'system',content:SYSTEM_PROMPT},{role:'user',content:JSON.stringify({produto:name})}]}),
+    parse:nvidiaHook,
+  }];
+  if(geminiEnabled)providers.push({
+    name:'Gemini',endpoint:GEMINI_ENDPOINT,unavailable:false,
+    issue:geminiKey?null:'chave ausente',
+    headers:{'x-goog-api-key':geminiKey},
+    body:name=>({
+      systemInstruction:{parts:[{text:SYSTEM_PROMPT}]},
+      contents:[{role:'user',parts:[{text:JSON.stringify({produto:name})}]}],
+      generationConfig:{candidateCount:1,maxOutputTokens:192,responseMimeType:'text/plain',
+        thinkingConfig:{thinkingLevel:'MINIMAL',includeThoughts:false}},
+    }),
+    parse:geminiHook,
+  });
   // Never log credentials, model output, product names, URLs or raw errors.
-  const report=reason=>{try{logger('Tio Symba: legenda padrão ('+reason+').')}catch{}};
+  const log=message=>{try{logger('Tio Symba: '+message)}catch{}};
+  const report=reason=>log('legenda padrão ('+reason+').');
 
-  async function generate(name) {
+  async function generate(provider,name) {
     let timer;
     let failure='falha de conexão';
     const controller=new AbortController();
@@ -111,12 +167,10 @@ export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.f
         timer=setTimeout(()=>{controller.abort();reject(new Error('timeout'));},timeout);
       });
       const request=async()=>{
-        const response=await fetchImpl(ENDPOINT,{
+        const response=await fetchImpl(provider.endpoint,{
           method:'POST', redirect:'error', signal:controller.signal,
-          headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',Accept:'application/json'},
-          body:JSON.stringify({model,stream:false,max_tokens:192,temperature:0.7,top_p:0.95,
-            chat_template_kwargs:{enable_thinking:false},
-            messages:[{role:'system',content:SYSTEM_PROMPT},{role:'user',content:JSON.stringify({produto:name})}]}),
+          headers:{...provider.headers,'Content-Type':'application/json',Accept:'application/json'},
+          body:JSON.stringify(provider.body(name)),
         });
         if (!response.ok || response.status!==200) {
           const status=response.status;
@@ -127,36 +181,43 @@ export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.f
         return response.json();
       };
       const result=await Promise.race([request(),deadline]);
-      const choice=result?.choices?.[0];
-      if (!choice) {report('resposta sem escolha');return null;}
-      if (choice.finish_reason==='length') {report('resposta truncada pelo limite de tokens');return null;}
-      if (choice.finish_reason!=='stop') {report('resposta sem conclusão válida');return null;}
-      const {hook,reason}=inspectHook(choice.message?.content);
-      if (reason) report(reason);
+      const {hook,reason}=provider.parse(result);
+      if (reason) log(provider.name+': '+reason+'.');
+      if (hook) log('abertura aprovada ('+provider.name+').');
       return hook;
     } catch {
-      // Circuit breaker: do not keep retrying the provider within this job.
-      unavailable=true;
-      report('NVIDIA indisponível: '+(controller.signal.aborted?'tempo limite':failure));return null;
+      // Separate breaker for each provider: an NVIDIA outage does not disable
+      // Gemini (or vice versa). No retry of the failed provider in this job.
+      provider.unavailable=true;
+      log(provider.name+' indisponível: '+(controller.signal.aborted?'tempo limite':failure)+'.');
+      return null;
     } finally { clearTimeout(timer); }
+  }
+
+  async function chooseHook(name) {
+    for (const provider of providers) {
+      if (provider.issue) {log(provider.name+': '+provider.issue+'.');continue;}
+      if (provider.unavailable) continue;
+      if (used>=limit) {report('limite de chamadas');return null;}
+      used++;
+      const hook=await generate(provider,name);
+      if (hook) return hook;
+    }
+    report('nenhum provedor retornou uma frase válida');
+    return null;
   }
 
   return async function creativeCaption(o, channel, standard) {
     if (!enabled || !CHANNELS.has(channel) || typeof standard!=='string') return standard;
-    if (!key) {report('chave ausente');return standard;}
-    if (!/^nvidia\/[a-z0-9._-]*nemotron[a-z0-9._-]*$/i.test(model)) {report('modelo inválido');return standard;}
     const name=productName(o);
     if (!name) return standard;
     const cacheKey=JSON.stringify([o.source||'',o.external_id||'',name]);
-    if (!cache.has(cacheKey)) {
-      if (unavailable) return standard;
-      if (used>=limit) {report('limite de chamadas');return standard;}
-      used++;
-      cache.set(cacheKey,generate(name));
-    }
+    if (!cache.has(cacheKey)) cache.set(cacheKey,chooseHook(name));
     const hook=await cache.get(cacheKey);
     if (!hook) return standard;
     const result=hook+'\n'+standard;
+    // Preserve the same approved hook across channels. A mismatch with this
+    // channel's length limit does not consume another provider request.
     const fits=channel==='x'?xLength(result,o.affiliate_url)<=280:Array.from(result).length<=500;
     if (!fits) {report('limite de caracteres do canal '+channel);return standard;}
     return result;
