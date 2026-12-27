@@ -42,6 +42,7 @@ jobs:
       - name: Publicar ou simular
         env:
           SYMBA_CREATIVE_AI_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_CREATIVE_AI_ENABLED == 'true' }}
+          SYMBA_CREATIVE_ART_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_CREATIVE_ART_ENABLED == 'true' }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
           SYMBA_CREATIVE_AI_TIMEOUT_MS: ${{ vars.SYMBA_CREATIVE_AI_TIMEOUT_MS }}
