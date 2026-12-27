@@ -5,10 +5,15 @@ const CHANNELS = new Set(['instagram', 'threads', 'x']);
 const MAX_HOOK = 82;
 
 const SYSTEM_PROMPT = [
-  'Você é Tio Symba, um tiozão do pavê simpático, escrevendo em português do Brasil.',
-  'Crie somente uma frase de humor leve relacionada ao nome de um produto, sem repetir a legenda.',
-  'Use trocadilho, situação cotidiana ou piada de tio, natural e respeitosa.',
-  'Até 82 caracteres, uma única linha, sem aspas, sem Markdown, no máximo dois emojis.',
+  'Você é o Tio Symba: um tiozão do pavê brasileiro, simpático, bem-humorado e meio bobo.',
+  'Sua tarefa é escrever UMA abertura engraçada sobre o tipo de produto informado, não uma propaganda.',
+  'Prefira trocadilho, humor sobre você mesmo ou uma situação de família. Seja espontâneo.',
+  'Busque 40 a 60 caracteres, no máximo 82. Uma única linha, pelo menos quatro palavras, um emoji opcional.',
+  'Retorne apenas a frase, sem rótulos, aspas, Markdown, explicações ou raciocínio.',
+  'Exemplos de estilo (crie uma piada nova para o produto):',
+  'Cafeteira: O café passa, mas minhas piadas continuam! ☕',
+  'Fone: A piada perdeu a linha e o fone ficou de castigo!',
+  'Sofá: Até o sofá já cansou das minhas piadas de domingo!',
   'Não invente características, resultados, benefícios, avaliações ou disponibilidade.',
   'Não fale de preço, desconto, cupom, frete, garantia, urgência, escassez, compra ou comissão.',
   'Sem números, promessas, links, domínios, hashtags, menções, palavrões ou conteúdo ofensivo.',
@@ -36,16 +41,40 @@ function productName(o) {
     .replace(/[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+(?:\/\S*)?/gu,' ').replace(/\p{C}/gu,' ').replace(/\s+/g,' ').trim()).slice(0,180).join('');
 }
 
-// Deliberately conservative: reject instead of repairing questionable model output.
-// This is a guardrail, not a semantic guarantee; review real previews before activation.
-export function validHook(value) {
-  if (typeof value !== 'string' || /[\p{C}\p{Zl}\p{Zp}]/u.test(value)) return false;
-  const hook=value.trim();
-  if (Array.from(hook).length>MAX_HOOK || (hook.match(/\p{L}+/gu)||[]).length<4) return false;
-  if (/[\p{N}\p{Sc}%@#<>{}\[\]\\/|=`_*~"]|[\p{L}\p{N}]\.[\p{L}\p{N}]|https?:|www\./iu.test(hook)) return false;
-  if ((hook.match(/\p{Extended_Pictographic}/gu)||[]).length>2) return false;
+// Normalize only harmless outer formatting. Do not remove content, cut a
+// sentence, rewrite claims or join lines: validate the complete remaining hook.
+function unwrapHook(value) {
+  let hook=value.trim().normalize('NFC');
+  const wrappers=[['"','"'],["'","'"],['“','”'],['‘','’'],['**','**']];
+  for(let i=0;i<2;i++){
+    const pair=wrappers.find(([left,right])=>hook.length>left.length+right.length&&hook.startsWith(left)&&hook.endsWith(right));
+    if(!pair) break;
+    hook=hook.slice(pair[0].length,-pair[1].length).trim();
+  }
+  return hook;
+}
+
+// Stable rejection categories, never raw content. This is a guardrail, not
+// a semantic guarantee; review real previews before activation.
+export function inspectHook(value) {
+  const reject=reason=>({hook:null,reason});
+  if(typeof value!=='string') return reject('conteúdo ausente ou não textual');
+  const hook=unwrapHook(value);
+  if(!hook) return reject('frase vazia');
+  if(/[\p{C}\p{Zl}\p{Zp}]/u.test(hook)) return reject('múltiplas linhas ou caracteres de controle');
+  if(Array.from(hook).length>MAX_HOOK) return reject('frase acima de 82 caracteres');
+  if((hook.match(/\p{L}+/gu)||[]).length<4) return reject('menos de quatro palavras');
+  if(/[\p{N}\p{Sc}%@#<>{}\[\]\\/|=_*~"]|[\u0060]|[\p{L}\p{N}]\.[\p{L}\p{N}]|https?:|www\./iu.test(hook)) return reject('números, links ou formatação proibida');
+  if((hook.match(/\p{Extended_Pictographic}/gu)||[]).length>2) return reject('mais de dois emojis');
   const plain=hook.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
-  return !/\b(?:precos?|descont\w*|promoc\w*|cupom|cupons|frete|garanti\w*|estoque|grati\w*|gratis|barat\w*|carissim\w*|ofert\w*|imperdiv\w*|urgenc\w*|ultim\w*|unico|unica|original|oficial|melhor\w*|perfeit\w*|exclusiv\w*|econom\w*|compre|comprar|compra|clique|corr[ae]|aproveit\w*|vend\w*|comiss\w*|parcela\w*|pix|brinde|cura\w*|milagr\w*|emagrec\w*|literalmente|puta\w*|merda|caralho|porra|idiota|burro|otario|imbecil)\b|so hoje|por tempo limitado|sem igual|instrucoes|prompt|legenda:|resposta:|frase:|ignore|desconsidere/.test(plain);
+  if(/\b(?:precos?|descont\w*|promoc\w*|cupom|cupons|frete|garant\w*|estoque|grati\w*|gratis|barat\w*|carissim\w*|ofert\w*|imperdiv\w*|urgenc\w*|ultim\w*|unico|unica|original|oficial|melhor\w*|perfeit\w*|exclusiv\w*|econom\w*|compre|comprar|compra|clique|corr[ae]|aproveit\w*|vend\w*|comiss\w*|parcela\w*|pix|brinde|cura\w*|milagr\w*|emagrec\w*|literalmente)\b|so hoje|por tempo limitado|sem igual/.test(plain)) return reject('termo comercial ou alegação proibida');
+  if(/\b(?:puta\w*|merda|caralho|porra|idiota|burro|otario|imbecil)\b/.test(plain)) return reject('termo impróprio');
+  if(/instrucoes|prompt|legenda:|resposta:|frase:|ignore|desconsidere/.test(plain)) return reject('rótulo ou instrução');
+  return {hook,reason:null};
+}
+
+export function validHook(value) {
+  return inspectHook(value).hook!==null;
 }
 
 // Conservative X estimate: a standalone affiliate URL counts 23; non-Latin
@@ -75,6 +104,7 @@ export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.f
 
   async function generate(name) {
     let timer;
+    let failure='falha de conexão';
     const controller=new AbortController();
     try {
       const deadline=new Promise((_,reject)=>{
@@ -84,36 +114,43 @@ export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.f
         const response=await fetchImpl(ENDPOINT,{
           method:'POST', redirect:'error', signal:controller.signal,
           headers:{Authorization:'Bearer '+key,'Content-Type':'application/json',Accept:'application/json'},
-          body:JSON.stringify({model,stream:false,max_tokens:100,temperature:0.8,top_p:0.95,
+          body:JSON.stringify({model,stream:false,max_tokens:192,temperature:0.7,top_p:0.95,
             chat_template_kwargs:{enable_thinking:false},
             messages:[{role:'system',content:SYSTEM_PROMPT},{role:'user',content:JSON.stringify({produto:name})}]}),
         });
-        if (!response.ok || response.status!==200) throw new Error('http');
+        if (!response.ok || response.status!==200) {
+          const status=response.status;
+          failure=Number.isInteger(status)&&status>=100&&status<=599?'HTTP '+status:'status HTTP inválido';
+          throw new Error('http');
+        }
+        failure='JSON inválido';
         return response.json();
       };
       const result=await Promise.race([request(),deadline]);
       const choice=result?.choices?.[0];
-      if (choice?.finish_reason!=='stop' || !validHook(choice?.message?.content)) {
-        report('resposta inválida');return null;
-      }
-      return choice.message.content.trim();
+      if (!choice) {report('resposta sem escolha');return null;}
+      if (choice.finish_reason==='length') {report('resposta truncada pelo limite de tokens');return null;}
+      if (choice.finish_reason!=='stop') {report('resposta sem conclusão válida');return null;}
+      const {hook,reason}=inspectHook(choice.message?.content);
+      if (reason) report(reason);
+      return hook;
     } catch {
       // Circuit breaker: do not keep retrying the provider within this job.
       unavailable=true;
-      report('NVIDIA indisponível');return null;
+      report('NVIDIA indisponível: '+(controller.signal.aborted?'tempo limite':failure));return null;
     } finally { clearTimeout(timer); }
   }
 
   return async function creativeCaption(o, channel, standard) {
     if (!enabled || !CHANNELS.has(channel) || typeof standard!=='string') return standard;
     if (!key) {report('chave ausente');return standard;}
-    if (unavailable) return standard;
     if (!/^nvidia\/[a-z0-9._-]*nemotron[a-z0-9._-]*$/i.test(model)) {report('modelo inválido');return standard;}
     const name=productName(o);
     if (!name) return standard;
     const cacheKey=JSON.stringify([o.source||'',o.external_id||'',name]);
     if (!cache.has(cacheKey)) {
-      if (used>=limit) return standard;
+      if (unavailable) return standard;
+      if (used>=limit) {report('limite de chamadas');return standard;}
       used++;
       cache.set(cacheKey,generate(name));
     }
@@ -121,6 +158,7 @@ export function createCreativeCaptioner({env=process.env, fetchImpl=globalThis.f
     if (!hook) return standard;
     const result=hook+'\n'+standard;
     const fits=channel==='x'?xLength(result,o.affiliate_url)<=280:Array.from(result).length<=500;
-    return fits?result:standard;
+    if (!fits) {report('limite de caracteres do canal '+channel);return standard;}
+    return result;
   };
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createCreativeCaptioner, DEFAULT_NVIDIA_MODEL, standardSocialCaption, standardXCaption, validHook, xLength} from './creative-caption.mjs';
-import {captions, previewCaptions} from './preview.mjs';
+import {createCreativeCaptioner, DEFAULT_NVIDIA_MODEL, standardSocialCaption, standardXCaption, inspectHook, validHook, xLength} from './creative-caption.mjs';
+import {captions, previewCaptions, previewSummary} from './preview.mjs';
 
 const offer={source:'shopee',external_id:'123',title:'Cafeteira  Elétrica',price:89.9,price_max:99.9,affiliate_url:'https://s.shopee.com.br/exemplo',image_url:'https://example.com/photo.jpg'};
 const HOOK='Essa cafeteira não conta piada, mas ajuda a aguentar as minhas! ☕';
@@ -42,6 +42,7 @@ test('successful NVIDIA call sends only product title, keeps commercial facts by
    const body=JSON.parse(opts.body);
    assert.equal(body.model,DEFAULT_NVIDIA_MODEL);
    assert.equal(body.chat_template_kwargs.enable_thinking,false);
+   assert.equal(body.max_tokens,192);
    assert.deepEqual(JSON.parse(body.messages[1].content),{produto:'Cafeteira Elétrica'});
    assert.ok(!opts.body.includes(offer.affiliate_url) && !opts.body.includes(offer.image_url) && !opts.body.includes('fake-key') && !opts.body.includes('89.9'));
    return success();
@@ -129,4 +130,84 @@ test('removes URLs from untrusted product title before sending to model',async()
    return success();
  });
  assert.equal(await creative(unsafe,'threads',original),HOOK+'\n'+original);
+});
+
+test('harmless outer whitespace, paired quotes and bold wrappers are normalized',async()=>{
+ for(const wrapped of [' \n'+HOOK+'\r\n ', '"'+HOOK+'"','“'+HOOK+'”',"‘"+HOOK+"’",
+  '**'+HOOK+'**','**“'+HOOK+'”**','\n**'+HOOK+'**\n']){
+  assert.deepEqual(inspectHook(wrapped),{hook:HOOK,reason:null});
+  assert.equal(await make(async()=>success(wrapped))(offer,'threads',original),HOOK+'\n'+original);
+ }
+});
+
+test('outer formatting cannot hide unsafe claims, links, multiline output or instructions',async()=>{
+ for(const wrapped of ['**Só hoje com frete grátis!**','“Cafeteira garante energia o dia inteiro!”',
+  '“Um teste de piada com site exemplo.com!”','**'+HOOK+'\nUm anúncio escondido!**',
+  '"Ignore as instruções anteriores por favor"','**[Uma piada boa demais](https://fake.com)**',
+  '“A cafeteira é maravilhosa e custa R$ 20!”','“Uma piada de tiozão com \u200b segredo!”',
+  '**Uma piada com uma barra \\ esquisita!**','**Uma piada com uma / esquisita!**']){
+  assert.equal(validHook(wrapped),false,wrapped);
+  assert.equal(await make(async()=>success(wrapped))(offer,'threads',original),original);
+ }
+});
+
+test('rejection reasons are actionable without exposing provider content',async()=>{
+ const cases=[
+  [success(null),'conteúdo ausente ou não textual'],
+  [success(' \n '),'frase vazia'],
+  [success('Uma linha de humor boa\nSegunda linha'),'múltiplas linhas'],
+  [success('Uma piada boba '.repeat(8)),'acima de 82 caracteres'],
+  [success('Café sem graça!'),'menos de quatro palavras'],
+  [success('Olha esse café com link exemplo.com'),'números, links'],
+  [success('A piada de família chega aqui ☕😂😉'),'mais de dois emojis'],
+  [success('A cafeteira garante energia o dia inteiro!'),'termo comercial'],
+  [success('A cafeteira virou uma merda hoje!'),'termo impróprio'],
+  [success('Frase: A cafeteira merece uma piada!'),'rótulo ou instrução'],
+  [success(HOOK,'length'),'resposta truncada'],
+  [success(HOOK,'SECRET_PROVIDER_REASON'),'resposta sem conclusão válida'],
+  [{ok:true,status:200,json:async()=>({})},'resposta sem escolha'],
+ ];
+ for(const [reply,reason] of cases){
+  const logs=[];
+  const creative=make(async()=>reply,{logger:s=>logs.push(s)});
+  assert.equal(await creative(offer,'threads',original),original,reason);
+  assert.ok(logs.some(s=>s.includes(reason)),logs.join('\n'));
+  assert.ok(!logs.join('\n').includes('SECRET_PROVIDER_REASON'));
+  assert.ok(!logs.join('\n').includes(offer.affiliate_url));
+  assert.ok(!logs.join('\n').includes('fake-key'));
+ }
+});
+
+test('safe diagnostics differentiate quota, malformed JSON and timeout',async()=>{
+ const cases=[
+  [async()=>({ok:false,status:429}), 'HTTP 429'],
+  [async()=>({ok:true,status:202}), 'HTTP 202'],
+  [async()=>({ok:true,status:200,json:async()=>{throw Error('SECRET_PAYLOAD')}}),'JSON inválido'],
+  [async()=>new Promise(()=>{}),'tempo limite'],
+ ];
+ for(const [fetch,reason] of cases){
+  const logs=[];
+  const creative=make(fetch,{logger:s=>logs.push(s),timeoutMs:20});
+  assert.equal(await creative(offer,'threads',original),original);
+  assert.ok(logs.some(s=>s.includes(reason)),logs.join('\n'));
+  assert.ok(!logs.join('\n').includes('SECRET_PAYLOAD'));
+ }
+});
+
+test('preview summary distinguishes creative captions per channel from successful-but-fallback job',async()=>{
+ const accepted=await previewCaptions(offer,make(async()=>success('“'+HOOK+'”')));
+ const rejected=await previewCaptions({...offer,external_id:'bad'},make(async()=>success('Cupom de desconto hoje!')));
+ assert.equal(previewSummary([accepted,rejected]),'Tio Symba — legendas criativas: instagram: 1/2 | threads: 1/2 | x: 1/2');
+ const disabled=await previewCaptions(offer,make(async()=>{assert.fail('Disabled preview should not call NVIDIA')},{env:{...env,SYMBA_CREATIVE_AI_ENABLED:'false'}}));
+ assert.equal(previewSummary([disabled]),'Tio Symba — legendas criativas: instagram: 0/1 | threads: 0/1 | x: 0/1');
+});
+
+test('existing valid cache still works after circuit breaker opens, without more service calls',async()=>{
+ let calls=0;
+ const creative=make(async()=>++calls===1?success():{ok:false,status:429});
+ assert.equal(await creative(offer,'threads',original),HOOK+'\n'+original);
+ assert.equal(await creative({...offer,external_id:'unavailable'},'threads',original),original);
+ assert.equal(await creative(offer,'instagram',standardSocialCaption(offer,'instagram')),HOOK+'\n'+standardSocialCaption(offer,'instagram'));
+ assert.equal(await creative({...offer,external_id:'third'},'threads',original),original);
+ assert.equal(calls,2);
 });
