@@ -77,9 +77,14 @@ function simulate({env=ENV,products=catalog,posts=[publication(),publication('th
    }
    const ig=u.hostname==='graph.facebook.com';
    assert.ok(ig||u.hostname==='graph.threads.net','unexpected host: '+u.hostname);
-   assert.equal(opts.headers.Authorization,'Bearer '+env[ig?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN']);
+   assert.equal(opts.headers.Authorization,'Bearer '+(ig?(env.INSTAGRAM_INSIGHTS_ACCESS_TOKEN||env.INSTAGRAM_ACCESS_TOKEN):env.THREADS_ACCESS_TOKEN));
    const prefix=ig?'/v26.0/':'/v1.0/';assert.ok(u.pathname.startsWith(prefix));
    const path=u.pathname.slice(prefix.length);
+   if(path==='9000000002/threads_insights'){
+    assert.equal(ig,false);assert.equal(p.get('metric'),'clicks');
+    assert.equal(p.get('since'),String(Date.parse(WIN.start_at)/1000));assert.equal(p.get('until'),String(Date.parse(WIN.end_at)/1000));
+    assert.ok([...p.keys()].every(k=>['metric','since','until','after'].includes(k)));
+   }
    const answer=override?.({ig,path,p});if(answer)return answer;
    if(path===(ig?env.INSTAGRAM_USER_ID:'me')){
     assert.equal(p.get('fields'),'id,username');
@@ -115,6 +120,8 @@ test('integrated GET-only diagnostic reports independent account, feed and vitri
  assert.deepEqual(r.channels.instagram.summary.likes,{reported_posts:1,total:0});
  assert.deepEqual(r.channels.instagram.summary.reach,{reported_posts:0,total:null});
  assert.equal(r.channels.instagram.requests,3);assert.equal(r.channels.threads.requests,3);
+ assert.equal(r.channels.instagram.credential_source,'publicador');
+ assert.deepEqual(r.channels.threads.account_clicks.pagination,{pages_read:1,termination:'complete',cursor_pages:0});
  assert.equal(f.pauses.length,4);assert.ok(f.pauses.every(x=>x===300));
  const html=renderTrackingHTML(r),artifact=JSON.stringify(r)+html+trackingSummary(r);
  for(const s of [A,B,C,'test-db-secret','test-ig-secret','test-threads-secret','9000000011','9000000021','9000000001','9000000002'])assert.ok(!artifact.includes(s),s);
@@ -144,7 +151,7 @@ test('unsupported account metric does not suppress independent feed metrics',asy
 });
 test('paginated account metric is not followed or represented as a total',async()=>{
  const r=await simulate({override:({path})=>path.endsWith('/threads_insights')?json({...urlClicks([[A,5]]),paging:{next:'https://invalid.example/token'}}):null}).run();
- assert.deepEqual(r.channels.threads.account_clicks,{state:'indisponivel',reason:'paginated'});
+ assert.deepEqual(r.channels.threads.account_clicks,{state:'indisponivel',reason:'pagination_invalid',total:null,pagination:{pages_read:1,termination:'incomplete',cursor_pages:0}});
  assert.equal(r.channels.threads.requests,3);
 });
 test('missing tokens make no Meta calls; unavailable history is not zero',async()=>{
@@ -154,7 +161,7 @@ test('missing tokens make no Meta calls; unavailable history is not zero',async(
  assert.ok(f.calls.every(c=>c.host==='test.supabase.co'));
  assert.equal(r.channels.instagram.account.reason,'credentials');assert.equal(r.channels.threads.account.reason,'credentials');
 });
-test('request cap is 33 and latest post sample capped at 10 per feed',async()=>{
+test('single-page request count is 33 and latest post sample capped at 10 per feed',async()=>{
  const posts=['instagram','threads'].flatMap((channel,i)=>Array.from({length:12},(_,j)=>publication(channel,'1:'+(j+1),String(9000010000+100*i+j),{created_at:'2026-12-23T'+String(j).padStart(2,'0')+':00:00Z'})));
  const f=simulate({env:{...ENV,SYMBA_TRACKING_SAMPLE:'10'},posts}),r=await f.run();
  assert.equal(r.channels.instagram.requests,21);assert.equal(r.channels.threads.requests,12);
@@ -168,4 +175,115 @@ test('empty history still permits Threads account metrics; rejects unbounded inp
  assert.equal(r.vitrine.total_clicks,0);assert.equal(r.channels.instagram.requests,1);assert.equal(r.channels.threads.requests,2);
  assert.equal(r.channels.threads.account_clicks.total,10);
  await assert.rejects(buildTrackingReport({env:{...ENV,SYMBA_TRACKING_SAMPLE:'100'},now:NOW}),/Selecione/);
+});
+
+const accountPath='9000000002/threads_insights';
+const start=Date.parse(WIN.start_at)/1000,end=Date.parse(WIN.end_at)/1000;
+const nextUrl=(query={},host='graph.threads.net',path='/v1.0/'+accountPath)=>{
+ const u=new URL('https://'+host+path);
+ u.search=new URLSearchParams({metric:'clicks',since:String(start),until:String(end),...query});
+ return u.href;
+};
+const continued=(rows,next,after)=>({...urlClicks(rows),paging:{next,...(after===undefined?{}:{cursors:{after}})}});
+const accountCalls=f=>f.calls.filter(c=>c.path.endsWith('/threads_insights'));
+
+test('cursor pagination merges distinct links only, rebuilding the fixed query without provider URL/token',async()=>{
+ const cursor='opaque+cursor=1',next=nextUrl({after:cursor,access_token:'paging-token-must-not-leak',appsecret_proof:'private-proof'},'graph.threads.com');
+ const f=simulate({override:({path,p})=>path===accountPath?json(!p.has('after')?continued([[A,5]],next,cursor):urlClicks([[B,3],[C,2]])):null});
+ const r=await f.run(),x=r.channels.threads.account_clicks;
+ assert.equal(x.state,'ok');assert.equal(x.total,10);assert.equal(x.links,3);
+ assert.deepEqual(x.pagination,{pages_read:2,termination:'complete',cursor_pages:1});
+ assert.deepEqual(accountCalls(f).map(c=>c.params.get('after')),[null,cursor]);
+ assert.ok(accountCalls(f).every(c=>c.host==='graph.threads.net'));
+ const artifact=JSON.stringify(r)+trackingSummary(r)+renderTrackingHTML(r);
+ for(const secret of [A,B,C,next,cursor,'paging-token-must-not-leak','private-proof'])assert.ok(!artifact.includes(secret));
+});
+test('complete account response with adjacent time-window navigation is not paginated further',async()=>{
+ for(const [since,until] of [[end,end+(end-start)],[start-(end-start),start]]){
+  const f=simulate({override:({path})=>path===accountPath?json(continued([[A,5]],nextUrl({since:String(since),until:String(until)}))):null});
+  const r=await f.run(),x=r.channels.threads.account_clicks;
+  assert.equal(x.total,5);assert.equal(x.state,'ok');assert.deepEqual(x.pagination,{pages_read:1,termination:'adjacent_window',cursor_pages:0});assert.equal(accountCalls(f).length,1);
+ }
+});
+test('overlapping, inconsistent and unproven time windows invalidate the account total',async()=>{
+ for(const query of [{since:String(start+60),until:String(end)},{since:String(end+1),until:String(end+10),after:'cursor'},{since:String(start),until:String(end)},{since:'yesterday',until:String(end)}]){
+  const r=await simulate({override:({path})=>path===accountPath?json(continued([[A,5]],nextUrl(query))):null}).run();
+  assert.equal(r.channels.threads.account_clicks.reason,'pagination_window');assert.equal(r.channels.threads.account_clicks.total,null);
+ }
+});
+test('unexpected hosts, path, metrics, ambiguous paging params, or malformed cursor are rejected',async()=>{
+ const urls=[
+  nextUrl({after:'x'},'graph.threads.net.evil.example'),
+  nextUrl({after:'x'},'graph.threads.net','/v1.0/912345/threads_insights'),
+  nextUrl({metric:'views',after:'x'}),
+  nextUrl({after:'x',offset:'1'}),
+  nextUrl({after:'x'})+'&after=y',
+  nextUrl({after:''}),
+  nextUrl({after:'x%0A'})+'#fragment',
+  nextUrl({after:'x'}),
+ ];
+ for(const [i,next] of urls.entries()){
+  const f=simulate({override:({path})=>path===accountPath?json(continued([[A,5]],next,i===urls.length-1?'mismatched':undefined)):null});
+  const r=await f.run();
+  assert.equal(r.channels.threads.account_clicks.reason,'pagination_invalid',next);
+  assert.equal(r.channels.threads.account_clicks.total,null);assert.equal(accountCalls(f).length,1);
+ }
+});
+test('empty intermediate pages may continue and missing metric is not zero',async()=>{
+ const f=simulate({override:({path,p})=>path===accountPath?json(p.has('after')?urlClicks([[A,0]]):{data:[],paging:{next:nextUrl({after:'continue-empty'})}}):null});
+ const r=await f.run();assert.equal(r.channels.threads.account_clicks.total,0);
+ assert.equal(accountCalls(f).length,2);
+ const n=await simulate({override:({path})=>path===accountPath?json({data:[],paging:{next:nextUrl({since:String(end),until:String(end+100)})}}):null}).run();
+ assert.equal(n.channels.threads.account_clicks.state,'nao_retornado');assert.equal(n.channels.threads.account_clicks.total,null);
+});
+test('duplicate link or repeated cursor invalidates all accumulated clicks',async()=>{
+ const duplicate=await simulate({override:({path,p})=>path===accountPath?json(p.has('after')?urlClicks([[A,5]]):continued([[A,5]],nextUrl({after:'next'}))):null}).run();
+ assert.equal(duplicate.channels.threads.account_clicks.reason,'duplicate_link');assert.equal(duplicate.channels.threads.account_clicks.total,null);
+ const loop=await simulate({override:({path,p})=>path===accountPath?json(continued([[p.has('after')?B:A,5]],nextUrl({after:'loop'}))):null}).run();
+ assert.equal(loop.channels.threads.account_clicks.reason,'pagination_loop');assert.equal(loop.channels.threads.account_clicks.total,null);
+});
+test('failure on later click page discards totals and preserves independent media insights when safe',async()=>{
+ for(const [status,code] of [[400,100],[429,4]]){
+  const f=simulate({override:({path,p})=>path===accountPath?(p.has('after')?json({error:{code,message:'sensitive raw URL '+A}},status):json(continued([[A,5]],nextUrl({after:'second'})))):null});
+  const r=await f.run(),x=r.channels.threads.account_clicks;
+  assert.equal(x.total,null);assert.equal(x.reason,status===429?'http_429':'graph_100');assert.equal(x.pagination.pages_read,1);
+  assert.equal(r.channels.threads.summary.views.total,status===429?null:21);
+  assert.ok(!JSON.stringify(r).includes(A));
+ }
+});
+test('38 total requests maximum with six click pages, no partial total at cap',async()=>{
+ const posts=['instagram','threads'].flatMap((channel,i)=>Array.from({length:10},(_,j)=>publication(channel,'1:'+(j+1),String(9000010000+100*i+j))));
+ let page=0;
+ const f=simulate({env:{...ENV,SYMBA_TRACKING_SAMPLE:'10'},posts,override:({path})=>path===accountPath?json(continued([['https://s.shopee.com.br/fixture'+(++page),1]],nextUrl({after:'page-'+page}))):null});
+ const r=await f.run(),x=r.channels.threads.account_clicks;
+ assert.equal(page,6);assert.equal(x.reason,'safe_limit');assert.equal(x.total,null);assert.equal(x.pagination.pages_read,6);
+ assert.equal(r.channels.instagram.requests+r.channels.threads.requests,38);
+});
+test('six complete pages allowed; 5000 distinct URL safety limit',async()=>{
+ let page=0;
+ const f=simulate({override:({path})=>path===accountPath?json(++page<6?continued([['https://s.shopee.com.br/fixture'+page,1]],nextUrl({after:'page-'+page})):urlClicks([[A,1]])):null});
+ const r=await f.run();assert.equal(r.channels.threads.account_clicks.total,6);
+ const huge=await simulate({override:({path})=>path===accountPath?json(urlClicks(Array.from({length:5001},(_,i)=>['https://s.shopee.com.br/fixture'+i,1]))):null}).run();
+ assert.equal(huge.channels.threads.account_clicks.reason,'safe_limit');assert.equal(huge.channels.threads.account_clicks.total,null);
+});
+test('dedicated Instagram insights token is preferred only for Instagram and not exported',async()=>{
+ const env={...ENV,INSTAGRAM_INSIGHTS_ACCESS_TOKEN:'dedicated-insights-fixture'};
+ const r=await simulate({env}).run();
+ assert.equal(r.channels.instagram.credential_source,'dedicado');
+ assert.equal(r.channels.instagram.summary.views.total,21);
+ assert.ok(!(JSON.stringify(r)+trackingSummary(r)+renderTrackingHTML(r)).includes(env.INSTAGRAM_INSIGHTS_ACCESS_TOKEN));
+});
+test('dedicated token rejection never falls back to publishing token',async()=>{
+ const env={...ENV,INSTAGRAM_INSIGHTS_ACCESS_TOKEN:'denied-insights-fixture'};
+ const r=await simulate({env,override:({ig,path})=>ig&&path.endsWith('/insights')?json({error:{code:10}},400):null}).run();
+ assert.equal(r.channels.instagram.credential_source,'dedicado');assert.equal(r.channels.instagram.requests,2);
+ assert.equal(r.channels.instagram.media_stop,'graph_10');assert.equal(r.channels.instagram.summary.views.total,null);
+ assert.ok(trackingSummary(r).includes('INSTAGRAM_INSIGHTS_ACCESS_TOKEN'));
+ assert.equal(r.channels.threads.account_clicks.total,10);
+});
+test('dedicated token can be used without publishing token and empty optional secret uses old behavior',async()=>{
+ const only=await simulate({env:{...ENV,INSTAGRAM_ACCESS_TOKEN:'',INSTAGRAM_INSIGHTS_ACCESS_TOKEN:'read-only-fixture'}}).run();
+ assert.equal(only.channels.instagram.credential_source,'dedicado');assert.equal(only.channels.instagram.summary.views.total,21);
+ const old=await simulate({env:{...ENV,INSTAGRAM_INSIGHTS_ACCESS_TOKEN:''}}).run();
+ assert.equal(old.channels.instagram.credential_source,'publicador');
 });

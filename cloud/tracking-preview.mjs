@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {reportWindow,readClient,readAll,aggregateClicks} from './learning-preview.mjs';
 
-const HOURS=3600000, MIN_AGE_HOURS=48, DELAY=300;
+const HOURS=3600000, MIN_AGE_HOURS=48, DELAY=300, MAX_CLICK_PAGES=6, MAX_CLICK_LINKS=5000;
 const VITRINE='https://symbaofertas.netlify.app/';
 const FEEDS=['instagram','threads'];
 const METRICS={
@@ -28,7 +28,7 @@ const iso=ms=>new Date(ms).toISOString();
 class TrackingError extends Error{constructor(code){super(code);this.code=code;}}
 const allowedCode=e=>{
  const code=e?.code;
- return typeof code==='string'&&/^(?:http_(?:[1-5]\d\d|unknown)|graph_\d{1,9}|transport|invalid_response|invalid_data|safe_limit|duplicate_or_invalid_key|credentials|account_mismatch|unexpected|paginated)$/.test(code)?code:'invalid_data';
+ return typeof code==='string'&&/^(?:http_(?:[1-5]\d\d|unknown)|graph_\d{1,9}|transport|invalid_response|invalid_data|safe_limit|duplicate_or_invalid_key|credentials|account_mismatch|unexpected|paginated|pagination_invalid|pagination_window|pagination_loop|duplicate_link)$/.test(code)?code:'invalid_data';
 };
 const systemic=code=>/^http_5\d\d$/.test(code)||['transport','credentials','account_mismatch','http_401','http_403','http_429','graph_10','graph_190','graph_200','graph_4','graph_17','graph_32','graph_613'].includes(code);
 async function readDataset(load,process){
@@ -36,12 +36,15 @@ async function readDataset(load,process){
  catch(e){return {state:'indisponivel',reason:allowedCode(e),rows:null};}
 }
 
-// Use the same hosts/version/credentials as the existing publisher. Never
-// follow paging URLs (which may contain tokens), redirects, or link URLs.
+// Keep the same official hosts and API versions as the publisher; optional
+// dedicated Instagram credential only for this diagnostic. Never fetch provider
+// paging URLs (which may contain tokens), redirects, or shared link URLs.
+const instagramCredential=env=>env.INSTAGRAM_INSIGHTS_ACCESS_TOKEN?{token:env.INSTAGRAM_INSIGHTS_ACCESS_TOKEN,source:'dedicado'}:
+ env.INSTAGRAM_ACCESS_TOKEN?{token:env.INSTAGRAM_ACCESS_TOKEN,source:'publicador'}:{token:null,source:'ausente'};
 function graphClient(channel,env,fetchImpl,sleepImpl){
  const instagram=channel==='instagram';
  const root=instagram?'https://graph.facebook.com/v26.0/':'https://graph.threads.net/v1.0/';
- const token=env[instagram?'INSTAGRAM_ACCESS_TOKEN':'THREADS_ACCESS_TOKEN'];
+ const token=instagram?instagramCredential(env).token:env.THREADS_ACCESS_TOKEN;
  let requests=0;
  return {stats:()=>requests,get:async(path,params)=>{
   if(!token)throw new TrackingError('credentials');
@@ -163,6 +166,84 @@ export function parseThreadsClicks(payload,linkIndex){
  return {state:'ok',total,links:seen.size,by_destination:buckets,shopee_exact_match:matches,
   top_matched_products:[...products.values()].sort((a,b)=>b.clicks-a.clicks||a.external_id.localeCompare(b.external_id)).slice(0,20)};
 }
+// Graph exposes both cursor pagination and navigation between time windows.
+// Inspect the next URL but never request it. Retain the exact requested time
+// range and metric. Only a validated opaque "after" cursor may enter a new GET.
+// A fully specified disjoint date window is navigation, not another page of
+// this interval. A changed/overlapping or unverifiable interval is inconclusive.
+function nextClickPage(payload,path,params){
+ if(payload.paging!=null&&(typeof payload.paging!=='object'||Array.isArray(payload.paging)))throw new TrackingError('pagination_invalid');
+ const raw=payload.paging?.next;
+ if(raw===undefined||raw===null)return {kind:'complete'};
+ if(typeof raw!=='string'||!raw.length||raw.length>16384||raw!==raw.trim())throw new TrackingError('pagination_invalid');
+ let u;try{u=new URL(raw)}catch{throw new TrackingError('pagination_invalid');}
+ if(u.protocol!=='https:'||!['graph.threads.net','graph.threads.com'].includes(u.hostname)||u.port||u.username||u.password||u.hash||
+  !['/v1.0/'+path,'/'+path].includes(u.pathname))throw new TrackingError('pagination_invalid');
+ const p=u.searchParams;
+ for(const key of ['metric','since','until','after','before','offset'])if(p.getAll(key).length>1)throw new TrackingError('pagination_invalid');
+ if((p.has('metric')&&p.get('metric')!==params.metric)||p.has('before')||p.has('offset'))throw new TrackingError('pagination_invalid');
+ const start=Number(params.since),end=Number(params.until);
+ // Graph documents Unix seconds for time pagination. Other representations
+ // are not silently normalized to a different reporting timezone.
+ function bound(key){
+  if(!p.has(key))return null;
+  const value=p.get(key);
+  if(!/^\d{1,12}$/.test(value)||!Number.isSafeInteger(Number(value)))throw new TrackingError('pagination_window');
+  return Number(value);
+ }
+ const since=bound('since'),until=bound('until');
+ const cursor=p.get('after'),metadata=payload.paging?.cursors?.after;
+ if(p.has('after')){
+  if(typeof cursor!=='string'||!cursor.length||cursor.length>4096||cursor!==cursor.trim()||/[\x00-\x1f\x7f]/.test(cursor)||
+   (metadata!==undefined&&metadata!==cursor))throw new TrackingError('pagination_invalid');
+  if((since!==null&&since!==start)||(until!==null&&until!==end))throw new TrackingError('pagination_window');
+  return {kind:'cursor',after:cursor};
+ }
+ if(since!==null&&until!==null&&since<until&&(until<=start||since>=end))return {kind:'adjacent_window'};
+ throw new TrackingError('pagination_window');
+}
+
+// Only account click aggregates may be paginated. Gather complete distinct
+// URLs in memory and aggregate once. A duplicate URL on any page may be a
+// repeated total, not another event: fail rather than inflate clicks.
+async function collectThreadsClicks(client,accountId,window,linkIndex){
+ const path=accountId+'/threads_insights',params={metric:'clicks',since:String(epoch(window.start_at)),until:String(epoch(window.end_at))};
+ const pagination={pages_read:0,termination:'incomplete',cursor_pages:0};
+ const cursors=new Set(),links=new Set(),items=[];
+ let rowFound=false,after;
+ try{
+  for(let page=0;page<MAX_CLICK_PAGES;page++){
+   const body=await client.get(path,{...params,...(after?{after}:{})});
+   // Validate each page independently but let the collector inspect pagination.
+   const {paging,...content}=body;
+   const rows=metricRows(content),row=rows.get('clicks');
+   if(rows.size>(row?1:0))throw new TrackingError('invalid_response');
+   pagination.pages_read++;
+   if(row){
+    if(row.period!=='day'||!Array.isArray(row.link_total_values))throw new TrackingError('invalid_response');
+    rowFound=true;
+    for(const item of row.link_total_values){
+     if(!textOk(item?.link_url)||count(item?.value)===null)throw new TrackingError('invalid_data');
+     if(links.has(item.link_url))throw new TrackingError('duplicate_link');
+     if(links.size>=MAX_CLICK_LINKS)throw new TrackingError('safe_limit');
+     links.add(item.link_url);items.push(item);
+    }
+   }
+   const next=nextClickPage(body,path,params);
+   if(next.kind!=='cursor'){
+    // The next URL may point at a different time window; we already requested
+    // this full range, so do not include any records from that other window.
+    const parsed=parseThreadsClicks({data:rowFound?[{name:'clicks',period:'day',link_total_values:items}]:[]},linkIndex);
+    pagination.termination=next.kind;
+    return {...parsed,pagination};
+   }
+   if(cursors.has(next.after))throw new TrackingError('pagination_loop');
+   if(page+1===MAX_CLICK_PAGES)throw new TrackingError('safe_limit');
+   cursors.add(next.after);after=next.after;pagination.cursor_pages++;
+  }
+  throw new TrackingError('safe_limit');
+ }catch(e){return {state:'indisponivel',reason:allowedCode(e),total:null,pagination};}
+}
 async function attempt(fn){
  try{return await fn();}catch(e){return {state:'indisponivel',reason:allowedCode(e)};}
 }
@@ -195,16 +276,14 @@ export function selectMaturePosts(rows,window,now,limit){
 const unqueried=reason=>({state:'nao_consultado',reason});
 async function collectChannel({channel,selected,window,env,fetchImpl,sleepImpl,linkIndex}){
  const client=graphClient(channel,env,fetchImpl,sleepImpl);
- const result={channel,account:{state:'indisponivel'},sample:selected?{
+ const result={channel,...(channel==='instagram'?{credential_source:instagramCredential(env).source}:{}),account:{state:'indisponivel'},sample:selected?{
   recorded:selected.recorded,mature:selected.mature,too_recent:selected.too_recent,invalid_id:selected.invalid_id,selected:selected.posts.length,attempted:0,
  }:null,media_stop:null,bio_stop:null,posts:[],account_clicks:channel==='threads'?unqueried('account_not_verified'):null};
  let accountId;
  try{accountId=await verifyAccount(channel,client,env);result.account={state:'ok'};}
  catch(e){result.account={state:'indisponivel',reason:allowedCode(e)};return {...result,requests:client.stats(),summary:mediaSummary(channel,result.posts)};}
  if(channel==='threads'){
-  result.account_clicks=await attempt(async()=>parseThreadsClicks(await client.get(accountId+'/threads_insights',{
-   metric:'clicks',since:String(epoch(window.start_at)),until:String(epoch(window.end_at)),
-  }),linkIndex));
+  result.account_clicks=await collectThreadsClicks(client,accountId,window,linkIndex);
   if(result.account_clicks.state==='indisponivel'&&systemic(result.account_clicks.reason))result.media_stop=result.account_clicks.reason;
  }
  for(const r of selected?.posts||[]){
@@ -253,17 +332,17 @@ export async function buildTrackingReport({env=process.env,fetchImpl=globalThis.
   }),
  ]);
  const channels={};
- // Sequential, bounded calls. At most 2 account checks + one Threads clicks
- // + 10 Threads posts + 20 Instagram post/breakdown calls = 33 GETs.
+ // Sequential, bounded calls. At most 2 account checks + 6 Threads clicks
+ // pages + 10 Threads posts + 20 Instagram post/breakdown calls = 38 GETs.
  for(const channel of FEEDS)channels[channel]=await collectChannel({channel,selected:publications.selected?.[channel],window,env,fetchImpl,sleepImpl,linkIndex:catalog.index});
- return {version:'symba-tracking-preview-v1',mode:'somente_leitura',generated_at:iso(now),window,sample_limit_per_channel:limit,min_age_hours:MIN_AGE_HOURS,
+ return {version:'symba-tracking-preview-v2',mode:'somente_leitura',generated_at:iso(now),window,sample_limit_per_channel:limit,min_age_hours:MIN_AGE_HOURS,
   catalog:{state:catalog.state,rows:catalog.rows,...(catalog.reason?{reason:catalog.reason}:{})},
   publications:{state:publications.state,rows:publications.rows,...(publications.reason?{reason:publications.reason}:{})},
   vitrine,channels,limitations:[
    'Threads: cliques por URL compartilhada na conta (intervalo solicitado); abrangem links além dos posts amostrados e não são usuários únicos ou compras. Não seguimos links. Classificação por domínio; correspondência Shopee só por igualdade exata com um único link do catálogo, não atribuição a um post.',
    'Instagram: BIO_LINK_CLICKED por post, quando retornado em profile_activity; não identifica o link de destino, produto comprado ou clique em link de afiliado. Não usamos visitas ao perfil como cliques.',
    'Insights dos posts são acumulados desde a publicação, com amostra dos posts recentes de pelo menos 48h (idade aproximada pelo registro de reserva). Não representam o total de eventos no período; não generalize a amostra. Soma de alcance não é alcance único da conta.',
-   'Meta pode atrasar ou omitir métricas, e o token de publicação pode não ter permissões de insights. Métricas ausentes não equivalem a zero. Resultados paginados não são totalizados; nenhum retry ou uso de URLs de paginação.',
+   'Meta pode atrasar ou omitir métricas, e o token de publicação pode não ter permissões de insights. Métricas ausentes não equivalem a zero. Threads: até 6 páginas de cliques por cursor na mesma janela; navegação para janela disjunta é ignorada. Respostas incompletas, sobrepostas ou duplicadas não geram totais. Sem retentativas ou requisições às URLs de paginação.',
    'Cliques da vitrine são eventos aproximados por UTM/referrer, não cliques diretos nos links das redes, nem usuários únicos. Não somar cliques da vitrine, Threads e bio: pode haver sobreposição.',
    'Sem atribuição a compras, CTR, treinamento, mudança de links, Supabase ou publicação. Nenhuma oferta foi aberta ou clicada pelo diagnóstico.',
   ],
@@ -282,10 +361,16 @@ export function trackingSummary(r){
   const c=r.channels[channel],s=c.sample;
   lines.push(LABELS[channel]+': conta '+state(c.account)+(s?'; '+s.selected+' posts selecionados de '+s.mature+' maduros; '+s.attempted+' consultados':' ; histórico indisponível')+'; '+c.requests+' chamadas Meta.');
   lines.push('  '+metricLine(c.summary.views,'views'));
-  if(channel==='instagram')lines.push('  '+metricLine(c.summary.bio_link_clicks,'bio_link_clicks'));
+  if(channel==='instagram'){
+   lines.push('  Credencial para insights: '+c.credential_source+'.');
+   lines.push('  '+metricLine(c.summary.bio_link_clicks,'bio_link_clicks'));
+   const reasons=[c.account.reason,c.media_stop,c.bio_stop];
+   if(reasons.some(x=>['graph_10','graph_200','http_403'].includes(x)))lines.push('  Verifique permissões Instagram de insights e acesso à conta; use INSTAGRAM_INSIGHTS_ACCESS_TOKEN separado. Não substitua o token do publicador.');
+  }
   if(channel==='threads'){
    const x=c.account_clicks;
    lines.push('  Cliques em URLs compartilhadas (conta Threads): '+(x.state==='ok'?fmt(x.total)+' em '+fmt(x.links)+' URLs; '+fmt(x.by_destination.shopee.clicks)+' para domínio Shopee; '+fmt(x.shopee_exact_match.unique_clicks)+' associados a único link do catálogo':state(x))+'.');
+   if(x.pagination)lines.push('  Páginas de cliques lidas: '+fmt(x.pagination.pages_read)+'; continuação: '+x.pagination.termination+'.');
   }
   if(c.media_stop||c.bio_stop)lines.push('  Consulta interrompida: '+[c.media_stop,c.bio_stop].filter(Boolean).join(' / ')+'.');
  }
