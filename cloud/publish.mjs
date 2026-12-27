@@ -91,12 +91,37 @@ async function publish(channel,o,mark){
  await mark('published',String(post.id));
  console.log(channel+': publicado, ID '+post.id);
 }
+// Same per-channel history for the existing publisher and read-only preview.
+async function readSeen(channel){
+ const seen=new Set();
+ for(let offset=0;;offset+=1000){
+  const records=await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,select:'external_id',source:'eq.shopee',order:'external_id.asc',limit:'1000',offset:String(offset)}));
+  for(const row of records)seen.add(row.external_id);
+  if(records.length<1000)break;
+ }
+ return seen;
+}
 async function run(){
  if(env.SYMBA_FACEBOOK_CHECK==='true'){await facebookAccount();console.log('Facebook: pagina Symba Gifts confirmada. Nenhuma publicacao enviada.');return}
  const q=new URLSearchParams({source:'eq.shopee',select:'*',observed_at:'gte.'+new Date(Date.now()-86400000).toISOString(),order:'score.desc.nullslast,sales.desc.nullslast',limit:'1000'});
  const offers=(await db('symba_offers?'+q)).filter(valid);
  console.log('Ofertas elegiveis: '+offers.length);
+ // Explicit preview always returns before any reservation, even if the
+ // real-publication flag is also set by mistake. Existing SIMULAR stays cheap.
+ if(env.SYMBA_SELECTION_PREVIEW==='true'){
+  const {previewFeedSelection,createLivePriceGuard}=await import('./publish-selection.mjs');
+  const result=await previewFeedSelection({offers,readSeen,guard:createLivePriceGuard()});
+  console.log(result.summary);
+  if(env.GITHUB_STEP_SUMMARY){
+   const {appendFileSync}=await import('node:fs');
+   appendFileSync(env.GITHUB_STEP_SUMMARY,'## Seleção de feeds (somente leitura)\n\n'+result.summary.split('\n').map(line=>'- '+line).join('\n')+'\n');
+  }
+  return;
+ }
  if(env.SYMBA_REAL_PUBLISH!=='true'){console.log('Simulacao: nenhuma publicacao enviada.');return}
+ const useV2=env.SYMBA_RANKING_V2_ENABLED==='true';
+ const validatePrice=env.SYMBA_PRICE_VALIDATION_ENABLED==='true';
+ let feedSelector,priceGuard;
  let errors=0;
  // Pausa temporaria solicitada: token Facebook precisa ser renovado.
  const facebookPaused=true;
@@ -105,12 +130,7 @@ async function run(){
  if(facebookPaused)console.log('Facebook: publicacoes temporariamente pausadas.');
  for(const channel of channels){
  try{
- const seen=new Set();
- for(let offset=0;;offset+=1000){
- const records=await db('symba_publications?'+new URLSearchParams({channel:'eq.'+channel,select:'external_id',source:'eq.shopee',order:'external_id.asc',limit:'1000',offset:String(offset)}));
- for(const row of records)seen.add(row.external_id);
- if(records.length<1000)break;
- }
+ const seen=await readSeen(channel);
  let candidates=offers;
  if(channel==='instagram_story'){
  const recent=await db('symba_publications?'+new URLSearchParams({channel:'eq.threads',source:'eq.shopee',status:'eq.published',created_at:'gte.'+new Date(Date.now()-86400000).toISOString(),select:'external_id',order:'created_at.desc',limit:'24'}));
@@ -124,7 +144,20 @@ async function run(){
    if(ml.length)o=asPublication(ml[0]);
   }catch(e){console.log('Não foi possível consultar fila ML. Mantendo Shopee.');}
  }
- o??=candidates.find(x=>!seen.has(x.external_id));
+ // Do not consult Shopee if the normal ML preference already chose an offer.
+ // Stories, Facebook and all other workflows keep their existing selection.
+ if(!o&&['threads','instagram'].includes(channel)&&(useV2||validatePrice)){
+  feedSelector??=await import('./publish-selection.mjs');
+  if(validatePrice)priceGuard??=feedSelector.createLivePriceGuard();
+  const selection=await feedSelector.selectShopeeFeed({offers:candidates,seen,channel,useV2,validatePrice,guard:priceGuard});
+  console.log(feedSelector.selectionSummary(selection));
+  o=selection.offer;
+  if(!o){
+   console.log(channel+': nenhuma seleção Shopee após avaliação; sem reserva.');
+   if(selection.attempts.some(a=>a.status==='api_indisponivel'))errors++;
+   continue;
+  }
+ }else o??=candidates.find(x=>!seen.has(x.external_id));
  if(!o){console.log(channel+': sem oferta nova elegivel');continue}
  if(!await db('rpc/symba_reserve_publication','POST',{p_channel:channel,p_source:o.source,p_external_id:o.external_id})){console.log(channel+': limite, horario ou duplicidade');continue}
  let uncertain=false;

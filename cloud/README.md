@@ -101,3 +101,27 @@ O resumo mostra quantos candidatos tinham preços comparáveis (iguais **ou alte
 A auditoria não valida preço final de checkout, disponibilidade, variante, cupom, frete ou atribuição de afiliado. Não corrige, apaga, bloqueia ou altera o ranking de nenhuma oferta. Avalie a cobertura antes de propor qualquer regra de produção.
 
 Testes offline: `node --experimental-strip-types --test cloud/offer-validation-preview.test.mjs`.
+
+### Seleção V2 e validação de preço no publicador — ativação controlada
+
+O código do publicador mantém o comportamento anterior com as duas novas **Repository Variables** ausentes ou diferentes de `true`. Elas são independentes e só são habilitadas no workflow na branch `main`:
+
+| Variable | Ausente / `false` | `true` |
+| --- | --- | --- |
+| `SYMBA_RANKING_V2_ENABLED` | Ordem atual da coleta | Shortlist V2 auditada (até 30 candidatos), mesma exclusão por histórico |
+| `SYMBA_PRICE_VALIDATION_ENABLED` | Não consulta preço antes da reserva | Exige correspondência exata de preço mínimo e máximo na API Shopee |
+
+**Escopo:** somente seleção Shopee para os feeds Instagram e Threads no `cloud/publish.mjs`. A preferência/fila Mercado Livre no Threads continua intacta e não usa o validador Shopee. Stories (inclusive modo STORY), Facebook (pausa atual preservada), WhatsApp, X, TikTok, Reels, coleta e demais workflows não são alterados. Os pesos e a diversidade da shortlist são os mesmos aprovados na prévia V2: a diversidade influencia a ordem das alternativas dentro da shortlist, não é uma penalidade persistida entre posts ao longo dos dias.
+
+Com a validação ligada, o publicador faz a consulta individual `productOfferV2(itemId:…)` já comprovada na auditoria, conferindo os IDs da loja e do produto e os limites da faixa armazenada em centavos. Faz até 3 tentativas de candidatos por feed e até 6 consultas por execução, com 500 ms entre requisições e timeout de 8 segundos por consulta. **Antes de reservar**, pula candidatos com diferença de preço (para cima ou para baixo), faixa/ID inválidos, respostas conflitantes, paginadas ou sem ID exato. Não altera preço, título, link, imagem, histórico nem score para corrigir candidatos. Se nenhum candidato conferir, não reserva nem publica uma oferta Shopee naquele feed nessa rodada. Se a API falhar (incluindo HTTP 429, timeout ou credenciais), interrompe as consultas individuais de ambos os feeds naquela execução, sem retentativas nem fallback para oferta não verificada; o job real sinaliza falha. Outros fluxos mantêm o comportamento anterior. A conferência é do catálogo no momento da seleção, não garante preço de checkout, estoque, frete, cupom ou que o preço não mude enquanto a arte é preparada.
+
+#### Teste e ativação recomendados
+
+1. Após merge manual, deixe as duas variáveis ausentes ou com valor `false`.
+2. Em **Actions → Symba - publicar ofertas → Run workflow**, escolha **`SIMULAR_SELECAO`**. Esse modo compara o ranking atual, V2 e V2 com a validação em ambos os feeds Shopee, independentemente das duas variáveis. Lê ofertas e histórico (GETs), consulta o catálogo Shopee e mostra IDs e motivos no resumo do Actions. Não simula prioridade da fila ML; não reserva, não modifica o banco, não gera arte, não chama a IA e não publica, mesmo se a flag de publicação real for ligada por engano. O modo `SIMULAR` anterior permanece sem a nova consulta.
+3. Revise o resumo. Quando desejar ativar somente o ranking, crie `SYMBA_RANKING_V2_ENABLED=true` em Settings → Secrets and variables → Actions → Variables. Observe a operação antes da próxima ativação.
+4. Quando desejar exigir confirmação de preços, crie `SYMBA_PRICE_VALIDATION_ENABLED=true` no mesmo local. A partir das próximas execuções reais do publicador, produtos sem confirmação serão pulados nos dois feeds Shopee. Para desativar cada recurso independentemente, volte a variável correspondente para `false`.
+
+O workflow reutiliza os secrets `SHOPEE_APP_ID` e `SHOPEE_APP_SECRET` já cadastrados, sem novos secrets, cron, permissões ou mudanças no Supabase. Não use `PUBLICAR` para testar a seleção; esse modo continua publicando de verdade quando autorizado.
+
+Testes exclusivamente offline: `node --experimental-strip-types --test cloud/publish-selection.test.mjs`. Incluem o entrypoint do publicador com fetch sintético que nunca acessa a rede e uma reserva simulada que sempre retorna false.
