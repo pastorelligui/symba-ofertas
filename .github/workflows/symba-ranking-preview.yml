@@ -1,0 +1,37 @@
+name: Symba - ranking comparativo (sem publicar)
+on:
+  workflow_dispatch:
+    inputs:
+      top:
+        description: Ofertas por ranking e canal (simulação)
+        type: choice
+        default: '10'
+        options:
+          - '10'
+          - '20'
+          - '30'
+permissions:
+  contents: read
+jobs:
+  ranking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Comparar rankings somente por leitura
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_RANKING_TOP: ${{ inputs.top }}
+        run: node --experimental-strip-types cloud/ranking-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symba-ranking-comparativo
+          path: ranking-preview/
+          retention-days: 5

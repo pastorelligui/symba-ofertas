@@ -53,3 +53,26 @@ A nova configuração `SYMBA_CREATIVE_ART_ENABLED=true` (variável de Actions, a
 A prévia manual com `creative` marcado agora usa o próprio renderizador de publicação para criar os JPEGs locais de Instagram/Threads, incluindo a comparação com a arte padrão e as contagens por canal. Para isso lê a foto de produto de domínio Shopee permitido, sem redirecionamentos, com tamanho e tempo limitados. Se uma imagem não puder ser renderizada, o HTML identifica a prévia que é apenas ilustrativa. Não chama APIs de publicação/storage nem cria rascunhos. Stories, Facebook, X (foto de produto no Buffer), Reels, TikTok e WhatsApp ficam inalterados. Nenhuma alteração de banco, cron ou nova chave é necessária.
 
 Testes offline: `node --test cloud/offer-art.test.mjs` e `python -m unittest discover -s cloud -p 'test_publish_art.py'` (Pillow e fontes DejaVu instalados). Antes de ativar a flag de arte, confira os JPEGs no artefato `symba-previas` produzido na branch de revisão. Após merge e aprovação, ative a variável separada; para retornar ao visual anterior, coloque `SYMBA_CREATIVE_ART_ENABLED=false`. Isso não desliga as legendas criativas.
+
+## Motor de Relevância Symba 2.0 — comparação em modo sombra (somente leitura)
+
+A primeira etapa experimenta, em código próprio, a nota explicada por critérios do [Garimpo de Ofertas](https://github.com/thallisribeiro/garimpo-de-ofertas) e a separação entre candidatos, ranking e diversidade descrita em [X Algorithm](https://github.com/xai-org/x-algorithm). Reutiliza a classificação de nichos do próprio Pega Oferta presente em `src/lib/nichos.ts`. Não copia anúncios, não coleta a Biblioteca de Anúncios, não usa pesos/modelo do X e não simula métricas que não temos.
+
+| Sinal já disponível | Peso máximo | Interpretação |
+| --- | ---: | --- |
+| Volume de vendas | 25 | Contador da loja, normalizado em escala logarítmica |
+| Crescimento medido | 25 | Usa somente o sinal válido salvo pelo coletor em observações consecutivas |
+| Desconto informado | 15 | Campo da API, não preço verificado na loja |
+| Avaliação | 15 | Estrelas válidas acima de zero |
+| Comissão informada | 5 | Taxa da API, não ganho garantido |
+| Atualidade | 15 | Tempo desde a última observação em uma janela de 24h |
+
+Os pesos são hipóteses iniciais, não estimativas treinadas; totalizam 100 pontos. Sinal sem dado válido contribui com zero pontos; não se reescala o que sobrou para aparentar nota completa. Cobertura dos dados mede o peso dos cinco sinais de produto efetivamente disponíveis (máximo de 85), separado da atualidade. Volume não prova crescimento; desconto informado não prova promoção real. As duas listas usam o mesmo universo atual Shopee, até mil ofertas recentes ordenadas como no publicador, os mesmos filtros de elegibilidade espelhados e os IDs já registrados em cada canal (qualquer status). O ranking atual usa score e vendas conforme seleção existente, com ID como desempate determinístico na simulação. A nota V2 é reordenada com pequenas reduções por repetição de grupo de nicho (5 por anterior, máximo 15), vendedor (4, máximo 12) e título igual normalizado (10, máximo 20). A classificação é heurística por título, usando os nichos existentes agrupados; múltiplas classificações são sinalizadas. Nicho ou vendedor desconhecido não gera falsa penalidade compartilhada. Diversidade se aplica à shortlist simulada, não ao histórico cronológico de publicação.
+
+### Executar a comparação
+
+Depois de integrar o workflow manual, acesse Actions > **Symba - ranking comparativo (sem publicar)**, selecione main e escolha 10, 20 ou 30 ofertas por lista. Ele usa somente GET no Supabase, com os secrets existentes; não faz chamadas à NVIDIA, não acessa sites/links de ofertas, não modifica o banco, não reserva postagem, não envia nada. O artefato `symba-ranking-comparativo` contém `index.html` e `ranking.json`, com os rankings lado a lado, notas, sinais, cobertura, penalidades e as quantidades de nichos, vendedores e títulos distintos. Os links afiliados e URLs de imagens não são incluídos. A execução continua válida quando não há ofertas novas e não equivale a um resultado de engajamento.
+
+Escopo desta rodada: somente os candidatos Shopee de Instagram feed e Threads, excluindo os IDs previamente registrados. Não considera a preferência/fila do Mercado Livre no Threads, as reservas de horário, stories, X, WhatsApp ou outras redes. Não há previsão de cliques, vendas ou viralização; essas métricas reais e a verificação de preço/estoque serão etapas separadas. A coleta, o score atual e todas as automações permanecem inalterados. Não é preciso ativar nenhuma variável ou alterar o Supabase.
+
+Teste local exclusivamente com dados simulados: `node --experimental-strip-types --test cloud/ranking-v2.test.mjs` (Node 22+ com suporte a strip types). Regressão: `node --experimental-strip-types --test cloud/*.test.mjs`. A execução manual no GitHub lê dados reais e não consome IA.
