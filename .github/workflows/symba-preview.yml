@@ -6,6 +6,14 @@ on:
         description: Testar Tio Symba na prévia (sem publicar)
         type: boolean
         default: false
+      provider:
+        description: 'Provedor da prévia criativa (marque creative); gemini testa o fallback sem chave NVIDIA'
+        type: choice
+        default: nvidia
+        options:
+          - nvidia
+          - cascata
+          - gemini
 permissions:
   contents: read
 jobs:
@@ -20,6 +28,8 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Testar cascata de IA offline
+        run: node --test cloud/creative-caption.test.mjs
       - name: Preparar arte para prévia criativa
         if: ${{ inputs.creative }}
         run: |
@@ -30,7 +40,9 @@ jobs:
         env:
           SYMBA_CREATIVE_AI_ENABLED: ${{ inputs.creative }}
           SYMBA_CREATIVE_ART_ENABLED: ${{ inputs.creative }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_API_KEY: ${{ inputs.provider != 'gemini' && secrets.NVIDIA_API_KEY || '' }}
+          SYMBA_CREATIVE_GEMINI_ENABLED: ${{ inputs.creative && (inputs.provider == 'cascata' || inputs.provider == 'gemini') }}
+          GEMINI_API_KEY: ${{ inputs.creative && (inputs.provider == 'cascata' || inputs.provider == 'gemini') && secrets.GEMINI_API_KEY || '' }}
           NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
           SYMBA_CREATIVE_AI_TIMEOUT_MS: ${{ vars.SYMBA_CREATIVE_AI_TIMEOUT_MS }}
           SYMBA_CREATIVE_AI_MAX_CALLS: ${{ vars.SYMBA_CREATIVE_AI_MAX_CALLS }}
