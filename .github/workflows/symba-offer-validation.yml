@@ -1,0 +1,45 @@
+name: Symba - sala de quebra (auditoria)
+on:
+  workflow_dispatch:
+    inputs:
+      top:
+        description: Ofertas por ranking e canal (auditoria)
+        type: choice
+        default: '10'
+        options:
+          - '10'
+          - '20'
+          - '30'
+permissions:
+  contents: read
+concurrency:
+  group: symba-offer-validation
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Testar auditoria sem credenciais
+        run: node --experimental-strip-types --test cloud/offer-validation-preview.test.mjs
+      - name: Comparar preços somente por leitura
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_APP_SECRET: ${{ secrets.SHOPEE_APP_SECRET }}
+          SYMBA_VALIDATION_TOP: ${{ inputs.top }}
+        run: node --experimental-strip-types cloud/offer-validation-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symba-sala-de-quebra
+          path: offer-validation-preview/
+          retention-days: 5
+          if-no-files-found: error

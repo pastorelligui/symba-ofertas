@@ -76,3 +76,21 @@ Depois de integrar o workflow manual, acesse Actions > **Symba - ranking compara
 Escopo desta rodada: somente os candidatos Shopee de Instagram feed e Threads, excluindo os IDs previamente registrados. Não considera a preferência/fila do Mercado Livre no Threads, as reservas de horário, stories, X, WhatsApp ou outras redes. Não há previsão de cliques, vendas ou viralização; essas métricas reais e a verificação de preço/estoque serão etapas separadas. A coleta, o score atual e todas as automações permanecem inalterados. Não é preciso ativar nenhuma variável ou alterar o Supabase.
 
 Teste local exclusivamente com dados simulados: `node --experimental-strip-types --test cloud/ranking-v2.test.mjs` (Node 22+ com suporte a strip types). Regressão: `node --experimental-strip-types --test cloud/*.test.mjs`. A execução manual no GitHub lê dados reais e não consome IA.
+
+### Sala de Quebra — auditoria de preços (Shopee)
+
+Execute manualmente **Actions → Symba - sala de quebra (auditoria) → Run workflow**, escolhendo 10, 20 ou 30 ofertas por ranking e canal (Instagram e Threads, atual e V2). A auditoria une os candidatos por `shopId:itemId` e não consulta a fila do Mercado Livre ou da Awin. Reutiliza as quatro credenciais existentes: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SHOPEE_APP_ID`, `SHOPEE_APP_SECRET`. Nenhuma variável adicional é necessária.
+
+A consulta é somente leitura: GETs das ofertas/histórico e até três páginas de 50 registros da mesma consulta oficial `productOfferV2` usada pela coleta, sem scraping, sem alterações no Supabase e sem publicação. Não há agendamento nem integração ao publicador. A API não é consultada se não houver candidatos. Caso ocorra erro HTTP, GraphQL, timeout ou resposta incompleta, a auditoria falha sem apresentar resultados parciais como válidos.
+
+Baixe o artifact **symba-sala-de-quebra** (retenção de 5 dias) e abra `index.html` ou `validation.json`. O relatório compara preços mínimo e máximo em centavos, informa as origens do candidato nos rankings, observações, diferenças e contagens:
+
+- **Preço confere no catálogo:** ambos os limites da faixa coincidem.
+- **Preço ou faixa alterados:** ao menos um limite mudou; mostra as diferenças e, no JSON, a direção.
+- **Dados inválidos:** ID ou faixa armazenada/atual ausentes, inválidos ou inconsistentes.
+- **Preços conflitantes na amostra:** o mesmo ID retornou faixas divergentes.
+- **Não encontrado na amostra (inconclusivo):** não apareceu na lista consultada; não indica falta de estoque, mesmo se a paginação terminou.
+
+Essa amostragem não é busca individual por produto, nem valida preço final de checkout, disponibilidade, variante, cupom, frete ou atribuição de afiliado. A auditoria não corrige, apaga, bloqueia ou altera o ranking de nenhuma oferta. Use os resultados para avaliar a cobertura antes de propor qualquer regra de produção.
+
+Testes offline: `node --experimental-strip-types --test cloud/offer-validation-preview.test.mjs`.
