@@ -77,20 +77,27 @@ Escopo desta rodada: somente os candidatos Shopee de Instagram feed e Threads, e
 
 Teste local exclusivamente com dados simulados: `node --experimental-strip-types --test cloud/ranking-v2.test.mjs` (Node 22+ com suporte a strip types). Regressão: `node --experimental-strip-types --test cloud/*.test.mjs`. A execução manual no GitHub lê dados reais e não consome IA.
 
-### Sala de Quebra — auditoria de preços (Shopee)
+### Sala de Quebra 2.0 — auditoria de preços (Shopee)
 
 Execute manualmente **Actions → Symba - sala de quebra (auditoria) → Run workflow**, escolhendo 10, 20 ou 30 ofertas por ranking e canal (Instagram e Threads, atual e V2). A auditoria une os candidatos por `shopId:itemId` e não consulta a fila do Mercado Livre ou da Awin. Reutiliza as quatro credenciais existentes: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SHOPEE_APP_ID`, `SHOPEE_APP_SECRET`. Nenhuma variável adicional é necessária.
 
-A consulta é somente leitura: GETs das ofertas/histórico e até três páginas de 50 registros da mesma consulta oficial `productOfferV2` usada pela coleta, sem scraping, sem alterações no Supabase e sem publicação. Não há agendamento nem integração ao publicador. A API não é consultada se não houver candidatos. Caso ocorra erro HTTP, GraphQL, timeout ou resposta incompleta, a auditoria falha sem apresentar resultados parciais como válidos.
+A consulta é somente leitura, em duas etapas:
+
+1. **Amostra:** GETs das ofertas/histórico e até três páginas de 50 registros da mesma consulta oficial `productOfferV2` usada pela coleta. Caso ocorra erro HTTP, GraphQL, timeout ou resposta incompleta nessa etapa, a auditoria falha sem apresentar a amostra parcial como válida.
+2. **Individual (experimental):** somente para candidatos ausentes da amostra, consulta `productOfferV2(itemId:…, page:1, limit:10)` na mesma API de afiliados. O parâmetro `itemId` é tratado como inteiro positivo de 64 bits, sem convertê-lo em número JS; a resposta precisa conter a dupla exata de IDs da loja e do produto. Uma resposta paginada não permite concluir o resultado. Há no máximo 10 requisições individuais por execução, em série, com pausa de 500 ms e timeout de 8 segundos por chamada. Se houver erro (incluindo HTTP 429, rejeição do filtro, timeout ou schema inesperado), a etapa individual para sem retentativas, preserva os resultados da amostra e indica explicitamente a falha e os itens não consultados. O filtro individual aparece em [documentação de integração externa](https://www.affiliateshopee.com.br/documentacao) e sua compatibilidade com as credenciais da Symba precisa ser confirmada no Actions; não depende desse site nem envia dados para ele.
+
+Não há scraping, alterações no Supabase, publicação, agendamento ou integração ao publicador. A API não é consultada se não houver candidatos; se todos foram encontrados na amostra, não há chamadas individuais.
 
 Baixe o artifact **symba-sala-de-quebra** (retenção de 5 dias) e abra `index.html` ou `validation.json`. O relatório compara preços mínimo e máximo em centavos, informa as origens do candidato nos rankings, observações, diferenças e contagens:
 
 - **Preço confere no catálogo:** ambos os limites da faixa coincidem.
 - **Preço ou faixa alterados:** ao menos um limite mudou; mostra as diferenças e, no JSON, a direção.
 - **Dados inválidos:** ID ou faixa armazenada/atual ausentes, inválidos ou inconsistentes.
-- **Preços conflitantes na amostra:** o mesmo ID retornou faixas divergentes.
-- **Não encontrado na amostra (inconclusivo):** não apareceu na lista consultada; não indica falta de estoque, mesmo se a paginação terminou.
+- **Preços conflitantes retornados:** o mesmo ID retornou faixas divergentes.
+- **Não confirmado no catálogo (inconclusivo):** ausente na amostra, sem ID exato na busca individual, resposta paginada ou não consultado devido a limite/falha; não indica falta de estoque.
 
-Essa amostragem não é busca individual por produto, nem valida preço final de checkout, disponibilidade, variante, cupom, frete ou atribuição de afiliado. A auditoria não corrige, apaga, bloqueia ou altera o ranking de nenhuma oferta. Use os resultados para avaliar a cobertura antes de propor qualquer regra de produção.
+O resumo mostra quantos candidatos tinham preços comparáveis (iguais **ou alterados**) antes e depois da consulta individual, as contagens de falhas e itens não consultados. No JSON, `initial_counts` registra a amostra original, `counts` o resultado final, `individual` a cobertura e o motivo de eventual interrupção; cada oferta registra `initial_status`, `checked_via` e `individual_check`. A consulta individual pode retornar um ID exato com faixa inválida/conflitante: ele entra em IDs encontrados, mas não em faixas verificadas.
+
+A auditoria não valida preço final de checkout, disponibilidade, variante, cupom, frete ou atribuição de afiliado. Não corrige, apaga, bloqueia ou altera o ranking de nenhuma oferta. Avalie a cobertura antes de propor qualquer regra de produção.
 
 Testes offline: `node --experimental-strip-types --test cloud/offer-validation-preview.test.mjs`.
