@@ -49,7 +49,7 @@ export function reportWindow(now=Date.now(),days=7){
 }
 
 class ReadError extends Error{constructor(code){super(code);this.code=code;}}
-function readClient(env,fetchImpl){
+export function readClient(env,fetchImpl){
  let base;try{base=new URL(env.SUPABASE_URL)}catch{throw Error('SUPABASE_URL inválida');}
  if(base.protocol!=='https:'||!base.hostname.endsWith('.supabase.co')||base.username||base.password||base.port)throw Error('SUPABASE_URL inválida');
  const key=env.SUPABASE_SERVICE_ROLE_KEY;

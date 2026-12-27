@@ -1,0 +1,53 @@
+name: Symba - tracking (diagnostico)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Dias completos do periodo solicitado (Brasilia)
+        type: choice
+        default: '7'
+        options:
+          - '7'
+          - '30'
+      sample:
+        description: Posts maduros por feed (amostra)
+        type: choice
+        default: '5'
+        options:
+          - '5'
+          - '10'
+permissions:
+  contents: read
+concurrency:
+  group: symba-tracking-preview
+  cancel-in-progress: false
+jobs:
+  tracking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Testar tracking offline
+        run: node --experimental-strip-types --test cloud/tracking-preview.test.mjs
+      - name: Ler insights e cliques existentes
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID || vars.INSTAGRAM_USER_ID || '17841427934480357' }}
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          SYMBA_TRACKING_DAYS: ${{ inputs.days }}
+          SYMBA_TRACKING_SAMPLE: ${{ inputs.sample }}
+        run: node --experimental-strip-types cloud/tracking-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symba-tracking
+          path: tracking-preview/
+          retention-days: 5
+          if-no-files-found: error
