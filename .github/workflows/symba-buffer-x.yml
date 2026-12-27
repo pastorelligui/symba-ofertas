@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   test:
+    # Uma branch de revisão não deve criar rascunhos nem realizar envios.
+    if: ${{ github.ref == 'refs/heads/main' || inputs.mode == 'CHECK' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -32,6 +34,11 @@ jobs:
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_X_CHANNEL_ID: ${{ vars.BUFFER_X_CHANNEL_ID }}
+          SYMBA_CREATIVE_AI_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_CREATIVE_AI_ENABLED == 'true' }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
+          SYMBA_CREATIVE_AI_TIMEOUT_MS: ${{ vars.SYMBA_CREATIVE_AI_TIMEOUT_MS }}
+          SYMBA_CREATIVE_AI_MAX_CALLS: ${{ vars.SYMBA_CREATIVE_AI_MAX_CALLS }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SYMBA_X_ENABLED: ${{ vars.SYMBA_X_ENABLED }}

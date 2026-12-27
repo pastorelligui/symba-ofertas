@@ -1,6 +1,8 @@
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {createCreativeCaptioner,offerPrice as price,offerTitle as title,standardSocialCaption as caption} from './creative-caption.mjs';
 import {getApprovedML,asPublication,preferMercadoLivre,eligibleML} from './ml-approved.mjs';
+const creativeCaption=createCreativeCaptioner();
 const env=process.env;
 const required=k=>{if(!env[k])throw Error('Secret ausente: '+k);return env[k]};
 const base=new URL(required('SUPABASE_URL'));
@@ -19,13 +21,6 @@ async function db(path,method='GET',body,extra={}){
 function valid(o){
  let u,a;try{u=new URL(o.image_url);a=new URL(o.affiliate_url)}catch{return false}
  return o.source==='shopee'&&String(o.title||'').trim()&&u.protocol==='https:'&&!u.username&&!u.password&&/(^|\.)susercontent\.com$|(^|\.)shopee\.com\.br$|(^|\.)shopeemobile\.com$/i.test(u.hostname)&&a.protocol==='https:'&&a.hostname==='s.shopee.com.br'&&!a.username&&!a.password&&a.href.length<230&&Number(o.price)>0&&Number.isFinite(Number(o.price))&&Number(o.sales)>0&&o.score!=null&&Number.isFinite(Number(o.score))&&Date.parse(o.observed_at)>=Date.now()-86400000&&Date.parse(o.observed_at)<=Date.now()+60000;
-}
-const money=n=>Number(n).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
-const price=o=>(Number(o.price_max)>Number(o.price)?'A partir de ':'')+money(o.price);
-const title=o=>Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,140).join('');
-function caption(o,channel){
- const tail='\n'+price(o)+'\nPublicidade: posso receber comissão. Preço e disponibilidade sujeitos a alteração.\n'+(channel==='instagram'?'Confira a oferta na vitrine: symbaofertas.netlify.app (busque pelo nome do produto)':o.affiliate_url);
- return (o.source==='mercadolivre'?'Achadinho Symba 🛍️ | Mercado Livre\n':'Achadinho Symba 🛍️\n')+Array.from(title(o)).slice(0,Math.max(0,475-Array.from(tail).length)).join('')+tail;
 }
 async function art(o,story=false){
  const r=await request(o.image_url,{},'Imagem');
@@ -70,7 +65,8 @@ async function publish(channel,o,mark){
  const account=await call(id+'?fields=id,username');
  if(account.username?.toLowerCase()!=='symbagifts'||(ig&&String(account.id)!==id))throw Error('Conta inesperada');
  const image_url=await art(o,story);
- const container=await call(id+(ig?'/media':'/threads'),ig?(story?{image_url,media_type:'STORIES'}:{image_url,caption:caption(o,channel)}):{image_url,text:caption(o,channel),media_type:'IMAGE'});
+ const text=story?undefined:await creativeCaption(o,channel,caption(o,channel));
+ const container=await call(id+(ig?'/media':'/threads'),ig?(story?{image_url,media_type:'STORIES'}:{image_url,caption:text}):{image_url,text,media_type:'IMAGE'});
  if(!/^\d+$/.test(String(container.id)))throw Error('Container sem ID');
  let ready=false;
  for(let i=0;i<18;i++){

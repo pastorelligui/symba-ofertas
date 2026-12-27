@@ -15,3 +15,34 @@ O fork preserva o Pega Oferta original e sua licença MIT. Este módulo independ
 
 ## Mercado Livre OAuth
 Execute supabase/symba-ml-oauth.sql. Cadastre um Redirect URI HTTPS no DevCenter que você controla, habilite PKCE, read e offline_access. Rode localmente `node cloud/ml-authorize.mjs` e informe credenciais apenas no terminal. O script verifica state e PKCE e grava tokens criptografados no Supabase. Não execute a autorização enquanto o coletor estiver rodando. O workflow renova ao expirar e grava imediatamente o novo refresh token. Se a renovação falhar ou o Client Secret mudar, autorize novamente. A consulta de tendências não gera links de afiliados nem publica produtos.
+
+## Tio Symba — legendas criativas (opcional)
+
+O Tio Symba gera apenas uma abertura curta, com humor de tiozão do pavê em português do Brasil. O texto padrão completo continua abaixo da abertura: produto, preço (inclusive "A partir de"), aviso de publicidade, identificação Mercado Livre e destino/link oficial permanecem exatamente como antes. Não muda a seleção, pontuação, reserva, cron, artes ou regras de publicação.
+
+Canais desta fase: Instagram feed, Threads e X (Buffer, incluindo rascunhos). Stories, Facebook, Reels, TikTok e WhatsApp não mudam. A prévia usa os mesmos formatadores dos três canais, identifica "Tio Symba" ou "Legenda padrão" e permite comparar as duas versões.
+
+### Configuração (somente após revisão; não é necessário alterar o Supabase)
+
+Em Settings > Secrets and variables > Actions:
+
+| Tipo | Nome | Valor |
+| --- | --- | --- |
+| Secret | `NVIDIA_API_KEY` | Chave NVIDIA NIM (nunca no código, logs ou chat) |
+| Variable | `NVIDIA_MODEL` | Opcional; padrão `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| Variable | `SYMBA_CREATIVE_AI_ENABLED` | `false` ou ausente inicialmente; `true` apenas depois de aprovar as prévias |
+| Variable | `SYMBA_CREATIVE_AI_TIMEOUT_MS` | Opcional, padrão 6000 ms, limitado a 1000–10000 ms |
+| Variable | `SYMBA_CREATIVE_AI_MAX_CALLS` | Opcional, padrão 5 tentativas por execução (0–10) |
+
+O endpoint fixo é https://integrate.api.nvidia.com/v1/chat/completions. O modelo padrão foi escolhido por ter modo sem raciocínio e endpoint hospedado disponível no catálogo da NVIDIA: https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b. Verifique disponibilidade, créditos e limites da sua conta antes de ativar; este código não garante gratuidade.
+
+A API recebe apenas o título do produto (limpo e limitado), sem preços, links afiliados, imagens, tokens de redes ou dados de clientes. O prompt pede uma única frase de até 82 caracteres, sem alegações comerciais. Um validador conservador recusa números, preços, links, urgência, conteúdo fora de formato e outros termos proibidos. O filtro é heurístico: não garante ausência de toda alucinação ou piada inadequada. Faça revisão humana de uma amostra de prévias antes de ativar.
+
+Qualquer indisponibilidade, timeout (incluindo leitura da resposta), erro de autenticação ou quota, saída inválida/truncada, falta de chave ou excesso de comprimento faz o fluxo usar a legenda padrão, sem cortar seus campos. Não há retries; erros de transporte/serviço suspendem novas tentativas no mesmo processo. A mesma oferta reutiliza uma frase no mesmo processo, com teto por execução (não um teto diário compartilhado entre workflows). Nenhuma nova tabela ou migração é necessária. Em caso de dúvida, a legenda padrão também é preservada na estimativa conservadora de comprimento do X.
+
+### Testar sem publicar
+
+- Local, sem chave, rede externa ou publicação: `node --test cloud/creative-caption.test.mjs`. Regressão: `node --test cloud/*.test.mjs` e `npm test`.
+- Após cadastrar somente a chave e conferir os limites da NVIDIA, selecione Actions > **Symba - gerar previas (sem publicar)** > Run workflow, marque `creative` e selecione a branch de revisão. O workflow consulta ofertas existentes no Supabase somente para leitura e gera o artefato `symba-previas` com as legendas. Pode consumir créditos NVIDIA; não chama APIs de publicação nem envia rascunhos. Por padrão, `creative` está desmarcado, independentemente da flag de produção.
+- Não execute workflows de publicação para testar a criatividade. O workflow de publicação Instagram/Threads já restringe envio real a main; o Buffer X também passa a limitar rascunhos e envio real a main.
+- Só após aprovar a prévia, fazer merge e decidir ativar, configure `SYMBA_CREATIVE_AI_ENABLED=true`. Para voltar imediatamente ao padrão, remova/desative a variável. Isso não altera as demais configurações de postagem.
