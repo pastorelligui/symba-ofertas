@@ -11,6 +11,7 @@ on:
         type: choice
         options:
           - SIMULAR
+          - SIMULAR_SELECAO
           - PUBLICAR
           - AUTOMATICO
           - STORY
@@ -41,6 +42,11 @@ jobs:
           echo "/tmp/symba-venv/bin" >> "$GITHUB_PATH"
       - name: Publicar ou simular
         env:
+          SYMBA_RANKING_V2_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_RANKING_V2_ENABLED == 'true' }}
+          SYMBA_PRICE_VALIDATION_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_PRICE_VALIDATION_ENABLED == 'true' }}
+          SYMBA_SELECTION_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'SIMULAR_SELECAO' }}
+          SHOPEE_APP_ID: ${{ secrets.SHOPEE_APP_ID }}
+          SHOPEE_APP_SECRET: ${{ secrets.SHOPEE_APP_SECRET }}
           SYMBA_CREATIVE_AI_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_CREATIVE_AI_ENABLED == 'true' }}
           SYMBA_CREATIVE_ART_ENABLED: ${{ github.ref == 'refs/heads/main' && vars.SYMBA_CREATIVE_ART_ENABLED == 'true' }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -62,7 +68,7 @@ jobs:
           SYMBA_STORIES_ENABLED: ${{ vars.SYMBA_STORIES_ENABLED }}
           SYMBA_STORY_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'STORY' }}
           SYMBA_REAL_PUBLISH: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.SYMBA_PUBLISH_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && (inputs.mode == 'PUBLICAR' || inputs.mode == 'STORY' || inputs.mode == 'FACEBOOK' || (inputs.mode == 'AUTOMATICO' && vars.SYMBA_EXTERNAL_CRON == 'true' && vars.SYMBA_PUBLISH_ENABLED == 'true')))) }}
-        run: node cloud/publish.mjs
+        run: node --experimental-strip-types cloud/publish.mjs
       - name: Simular fila Mercado Livre (somente leitura)
         if: github.event_name == 'workflow_dispatch' && inputs.mode == 'SIMULAR' && (github.ref == 'refs/heads/feat/central-ml-fase2' || vars.SYMBA_ML_PREVIEW_ENABLED == 'true')
         env:
