@@ -1,0 +1,43 @@
+name: Symba - motor de aprendizado (diagnostico)
+on:
+  workflow_dispatch:
+    inputs:
+      days:
+        description: Dias completos para analisar (Brasilia)
+        type: choice
+        default: '7'
+        options:
+          - '7'
+          - '30'
+          - '90'
+permissions:
+  contents: read
+concurrency:
+  group: symba-learning-preview
+  cancel-in-progress: false
+jobs:
+  learning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Testar diagnostico offline
+        run: node --experimental-strip-types --test cloud/learning-preview.test.mjs
+      - name: Diagnosticar somente por leitura
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SYMBA_LEARNING_DAYS: ${{ inputs.days }}
+        run: node --experimental-strip-types cloud/learning-preview.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symba-motor-de-aprendizado
+          path: learning-preview/
+          retention-days: 5
+          if-no-files-found: error
