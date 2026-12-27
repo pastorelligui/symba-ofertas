@@ -1,6 +1,11 @@
 name: Symba - gerar previas (sem publicar)
 on:
   workflow_dispatch:
+    inputs:
+      creative:
+        description: Testar Tio Symba na prévia (sem publicar)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -17,6 +22,11 @@ jobs:
           package-manager-cache: false
       - name: Gerar previas
         env:
+          SYMBA_CREATIVE_AI_ENABLED: ${{ inputs.creative }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_MODEL: ${{ vars.NVIDIA_MODEL }}
+          SYMBA_CREATIVE_AI_TIMEOUT_MS: ${{ vars.SYMBA_CREATIVE_AI_TIMEOUT_MS }}
+          SYMBA_CREATIVE_AI_MAX_CALLS: ${{ vars.SYMBA_CREATIVE_AI_MAX_CALLS }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: node cloud/preview.mjs

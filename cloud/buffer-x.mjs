@@ -1,3 +1,5 @@
+import {createCreativeCaptioner,standardXCaption} from './creative-caption.mjs';
+const creativeCaption=createCreativeCaptioner();
 const env=process.env;
 const required=k=>{if(!env[k])throw Error('Configuração ausente: '+k);return env[k]};
 async function graph(query){
@@ -37,8 +39,7 @@ async function run(){
  const o=offers.find(o=>{try{const u=new URL(o.affiliate_url),img=new URL(o.image_url);return (!live||(o.external_id&&!seen.has(o.external_id)))&&img.protocol==='https:'&&!img.username&&!img.password&&!img.port&&/(^|\.)(susercontent\.com|shopee\.com\.br|shopeemobile\.com)$/.test(img.hostname)&& u.protocol==='https:'&&u.hostname==='s.shopee.com.br'&&!u.username&&!u.password&&!u.port&&Number(o.price)>0&&o.title?.trim()}catch{return false}});
  if(!o&&mode==='AUTOMATICO'){console.log('Sem oferta nova elegível; nenhum envio.');return}
  if(!o)throw Error('Nenhuma oferta recente válida com imagem de domínio Shopee permitido; ofertas consultadas: '+offers.length);
- const price=(Number(o.price_max)>Number(o.price)?'A partir de ':'')+Number(o.price).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
- const text='Achadinho Symba 🛍️\n'+Array.from(o.title.trim().replace(/\s+/g,' ')).slice(0,95).join('')+'\n'+price+'\n'+o.affiliate_url+'\nPublicidade: posso receber comissão. Preço sujeito a alteração.';
+ const text=await creativeCaption(o,'x',standardXCaption(o));
  const image=await fetch(o.image_url,{redirect:'error',signal:AbortSignal.timeout(20000)});
  if(!image.ok)throw Error('Imagem HTTP '+image.status);
  const mime=(image.headers.get('content-type')||'').split(';')[0].toLowerCase();
